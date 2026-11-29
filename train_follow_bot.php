@@ -52,9 +52,12 @@ function followPickerData(SQLite3 $db, array $trip, bool $refresh = false): arra
     unset($option);
     $poll = followSql($db,'SELECT * FROM ticket_poll_status WHERE trip_id=:id',[':id'=>(int)$trip['id']])->fetchArray(SQLITE3_ASSOC);
     $worker = $db->querySingle('SELECT started_at,finished_at,error FROM ticket_worker_status WHERE id=1',true);
+    $summaryDelivery = followSql($db,"SELECT last_success_at,error_code FROM telegram_ticket_delivery
+        WHERE trip_id=:id AND kind='trip_summary'",[':id'=>(int)$trip['id']])->fetchArray(SQLITE3_ASSOC);
     return [
         'trip_id'=>(int) $trip['id'], 'route'=>$trip['route'], 'date'=>$trip['date'],
         'route_title'=>$routeTitle,
+        'detailed_alerts'=>(bool)$trip['detailed_alerts'], 'summary_delivery'=>$summaryDelivery ?: null,
         'mode'=>tripFollowMode($trip), 'revision'=>(int) $trip['follow_revision'],
         'selected'=>array_column(tripFollowedTrains($trip), 'key'),
         'excluded'=>array_column(tripExcludedTrains($trip), 'key'),
@@ -165,7 +168,7 @@ function checkInitialTrip(SQLite3 $db, array $trip): array
         if ($search['state'] === 'checking') {
             return ['state'=>'checking', 'message'=>'موجودی همین مسیر و روز در حال دریافت است؛ نتیجه را تا چند لحظهٔ دیگر بررسی می‌کنیم.'];
         }
-        fetchTickets($trip, new TicketSearchBatch(static fn() => $search['response']), null, $token);
+        fetchTickets($trip, new TicketSearchBatch(static fn() => $search['response']), null, $token, $search['checked_at'] ?? null);
         return initialTripCheckResult($readPoll() ?: null, $search['source'], $search['checked_at']);
     } catch (Throwable $error) {
         $errorType = get_class($error);
@@ -201,6 +204,7 @@ function showTrainFollowPicker($chatId, int $tripId): void
                 'inline_keyboard'=>[
                     [['text'=>'انتخاب قطارهای هشدار', 'web_app'=>['url'=>$url]]],
                     [['text'=>'انتخاب داخل گفتگو', 'callback_data'=>'train_follow_native_' . $tripId]],
+                    [tripAlertModeButton($trip)],
                     [['text'=>'فیلترهای سفر', 'callback_data'=>'trip_settings_' . $tripId],
                         ['text'=>'مدیریت هشدارهای سفرها', 'callback_data'=>'train_follow_trips']],
                 ]
@@ -231,7 +235,8 @@ function renderNativeTrainFollowPicker($chatId, ?int $messageId = null): void
     $prefix = 'tf_' . $draft['nonce'] . '_';
     $modeLabel = ['all'=>'همهٔ قطارها', 'except'=>'همه به‌جز حذف‌شده‌ها', 'selected'=>'فقط انتخاب من', 'none'=>'هشدار خاموش'][$draft['mode']];
     $text = "انتخاب قطارهای هشدار — {$draft['date']}\n{$draft['route']}\nحالت فعلی: $modeLabel\n";
-    $text .= "برای قطارهای انتخابی، موجودشدن، تغییر ظرفیت مطابق شرایط سفر و پایان موجودی قبلاً اعلام‌شده را خبر می‌دهیم.\n";
+    $trip = ownedFollowTrip(initDatabase(),(int)$draft['trip_id'],(string)$chatId);
+    $text .= $trip['detailed_alerts'] ? "اعلان همهٔ تغییرات فعال است.\n" : "تغییر ظرفیت در خلاصهٔ سفر دیده می‌شود. فرصت خرید تازه اعلان دارد.\n";
     if ($draft['stale']) {
         $text .= "فهرست مربوط به آخرین بررسی است؛ وضعیت ظرفیت ممکن است تغییر کرده باشد.\n";
     }
@@ -258,6 +263,7 @@ function renderNativeTrainFollowPicker($chatId, ?int $messageId = null): void
     }
     $rows[] = [['text'=>'همهٔ قطارها', 'callback_data'=>$prefix.'all'], ['text'=>'خاموش کردن هشدار', 'callback_data'=>$prefix.'none']];
     $rows[] = [['text'=>'فیلترهای سفر', 'callback_data'=>'trip_settings_' . $draft['trip_id']]];
+    $rows[] = [tripAlertModeButton($trip)];
     $rows[] = [['text'=>'مدیریت هشدارهای سفرها', 'callback_data'=>'train_follow_trips']];
     $rows[] = [['text'=>'ثبت انتخاب‌ها', 'callback_data'=>$prefix.'save'], ['text'=>'انصراف', 'callback_data'=>$prefix.'cancel']];
     if ($messageId !== null) {

@@ -150,12 +150,14 @@ and preserves its alert choices. Retrying the first check returns its recorded
 outcome without repeating accepted ticket messages. Unapproved users receive an
 explanation without triggering searches or delivery.
 Clearing the selected list pauses alerts; it never falls back to all trains.
-All enabled modes notify when a matching train appears, its eligible seat count
-changes, or a previously announced service disappears or no longer qualifies;
-unchanged inventory does not generate repeated alerts. Each new alert uses a
-normal Telegram notification, without requesting silent delivery.
+By default each trip has one current status message. Openings in the same poll
+share one notification. Ordinary capacity changes update that message. A new
+opportunity sends a new status message and retires the older keyboard. A single
+train shows passenger lists immediately. With multiple trains, choosing one opens
+its lists in the same message. List booking rechecks live capacity.
 
-Every ticket message includes "دیگه این قطار رو نمی‌خوام". In all-trains mode,
+The optional detailed alert mode sends individual changes. Each detailed ticket
+message includes "دیگه این قطار رو نمی‌خوام". In all-trains mode,
 this switches the trip to all-except-muted: other trains, including future newly
 listed services, remain enabled. In selected-only mode, it removes only that
 service from the selection. The confirmation offers an undo button, and the
