@@ -162,22 +162,33 @@ function completeTicketTripRun(SQLite3 $db,int $tripId,string $token,?string $er
         ':now'=>time(),':error'=>$error,':id'=>$tripId,':token'=>$token]);
 }
 
-function ticketReservationCallback(SQLite3 $db, string $chat, int $list, string $ticket, int $coupe): string
+function ticketReservationToken(string $chat, int $list, string $ticket, int $coupe, ?string $version): string
+{
+    $parts = [$chat, $list, $ticket, $coupe];
+    if ($version !== null) {
+        $parts[] = $version;
+    }
+    return substr(hash('sha256', json_encode($parts, JSON_THROW_ON_ERROR)), 0, 32);
+}
+
+function ticketReservationCallback(SQLite3 $db, string $chat, int $list, string $ticket, int $coupe, ?string $version = null): string
 {
     $legacy = "reserve_list_{$list}_{$ticket}_{$coupe}";
-    if (strlen($legacy) <= 64 && strpos($ticket, '_') === false) { return $legacy; }
-    $token = substr(hash('sha256', json_encode([$chat,$list,$ticket,$coupe], JSON_THROW_ON_ERROR)),0,32);
+    if ($version === null && strlen($legacy) <= 64 && strpos($ticket, '_') === false) { return $legacy; }
+    $token = ticketReservationToken($chat, $list, $ticket, $coupe, $version);
     followSql($db, 'INSERT INTO ticket_reservation_callbacks VALUES (:token,:chat,:list,:ticket,:coupe,:expires)
         ON CONFLICT(token) DO UPDATE SET expires_at=excluded.expires_at WHERE expires_at<:refresh', [
-        ':token'=>$token, ':chat'=>$chat, ':list'=>$list, ':ticket'=>$ticket, ':coupe'=>$coupe, ':expires'=>time()+86400, ':refresh'=>time()+82800,
+        ':token'=>$version === null ? $token : 'group:'.$token,
+        ':chat'=>$chat, ':list'=>$list, ':ticket'=>$ticket, ':coupe'=>$coupe, ':expires'=>time()+86400, ':refresh'=>time()+82800,
     ]);
-    return 'reserve_token_'.$token;
+    return ($version === null ? 'reserve_token_' : 'reserve_group_').$token;
 }
 
 function resolveTicketReservation(SQLite3 $db, string $chat, string $callback): ?array
 {
-    if (!preg_match('/^reserve_token_([a-f0-9]{32})$/D', $callback, $m)) { return null; }
-    $row = followSql($db, 'SELECT list_id,ticket_id,coupe FROM ticket_reservation_callbacks WHERE token=:token AND chat_id=:chat AND expires_at>=:now', [':token'=>$m[1], ':chat'=>$chat, ':now'=>time()])->fetchArray(SQLITE3_ASSOC);
+    if (!preg_match('/^reserve_(token|group)_([a-f0-9]{32})$/D', $callback, $m)) { return null; }
+    $token = $m[1] === 'group' ? 'group:'.$m[2] : $m[2];
+    $row = followSql($db, 'SELECT list_id,ticket_id,coupe FROM ticket_reservation_callbacks WHERE token=:token AND chat_id=:chat AND expires_at>=:now', [':token'=>$token, ':chat'=>$chat, ':now'=>time()])->fetchArray(SQLITE3_ASSOC);
     return $row ?: null;
 }
 

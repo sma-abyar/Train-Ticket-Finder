@@ -58,6 +58,54 @@ function peopleOwn(array $snapshot, string $kind, int $id, $version): array
     throw new RuntimeException('این مورد در فهرست شما نیست.',404);
 }
 
+function peopleBookingVersion(array $list, array $snapshot): string
+{
+    $people = array_column($snapshot['travelers'], 'version', 'id');
+    $versions = array_map(static fn(int $id) => $people[$id], $list['member_ids']);
+    return peopleVersion([$list['version'], $versions]);
+}
+
+function peopleConfirmBooking(SQLite3 $db, string $chat, array $ticket, string $callback): bool
+{
+    $snapshot = peopleSnapshot($db, $chat);
+    $id = (int) $ticket['list_id'];
+    $list = array_column($snapshot['lists'], null, 'id')[$id] ?? null;
+    if (!$list || !$list['member_ids']) {
+        return false;
+    }
+    $token = ticketReservationToken($chat, $id, $ticket['ticket_id'], (int) $ticket['coupe'], peopleBookingVersion($list, $snapshot));
+    return hash_equals('reserve_group_'.$token, $callback);
+}
+
+function peopleSendBooking(SQLite3 $db, string $chat, array $body): array
+{
+    $token = $body['ticket'] ?? null;
+    $id = $body['id'] ?? null;
+    if (!is_string($token) || !is_int($id) || $id < 1) {
+        throw new InvalidArgumentException('بلیت یا لیست رزرو معتبر نیست.', 400);
+    }
+    $ticket = currentTicketListContext($db, $chat, $token);
+    if (!$ticket) {
+        throw new RuntimeException('برای انتخاب لیست، دکمهٔ رزرو را از پیام تازهٔ بلیت باز کن.', 404);
+    }
+    $snapshot = peopleSnapshot($db, $chat);
+    $list = peopleOwn($snapshot, 'lists', $id, $body['version'] ?? null);
+    if (!$list['member_ids']) {
+        throw new InvalidArgumentException('برای رزرو، دست‌کم یک مسافر به لیست اضافه کن.', 400);
+    }
+
+    $callback = ticketReservationCallback($db, $chat, $id, $ticket['ticket_id'], (int) $ticket['coupe'], peopleBookingVersion($list, $snapshot));
+    $members = count($list['member_ids']);
+    $text = "رزرو گروهی با لیست «{$list['name']}»\n"
+        . "{$members} مسافر، {$list['seat_count']} صندلی\n"
+        . 'برای شروع رزرو همین بلیت، دکمهٔ زیر را بزن.';
+    $keyboard = ['inline_keyboard' => [[['text' => 'تأیید و شروع رزرو', 'callback_data' => $callback]]]];
+    if (!sendMessage($chat, $text, $keyboard, true, null)) {
+        throw new RuntimeException('پیام تأیید به ربات نرسید. دوباره تلاش کن.', 503);
+    }
+    return ['sent' => true];
+}
+
 function peopleWriteMembers(SQLite3 $db, string $chat, int $list, array $members): void
 {
     if(travelerListsHaveJsonMembers($db)){

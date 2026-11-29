@@ -7,7 +7,7 @@ class Element{
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function find(node,test){if(test(node))return node;for(const child of node.children){const match=find(child,test);if(match)return match;}return null;}
-function fixture(){
+function fixture(bookingToken=null){
   const html=fs.readFileSync(require.resolve('../telegram-app.html'),'utf8'),els={},all=[];
   for(const [,tag,id,attrs]of html.matchAll(/<(\w+)[^>]*?\bid="([^"]+)"([^>]*)>/g)){assert.equal(els[id],undefined,'Duplicate DOM ID '+id);const el=new Element(tag);el.hidden=/\bhidden\b/.test(attrs);if(attrs.includes('data-people-control'))el.setAttribute('data-people-control','');els[id]=el;all.push(el);}
   const radios={'person-age':['0','1','2'].map(value=>Object.assign(new Element('input'),{value})),'person-gender':['1','2'].map(value=>Object.assign(new Element('input'),{value}))};
@@ -19,6 +19,7 @@ function fixture(){
   const api=async(action,body={})=>{
     body=structuredClone(body);
     calls.push({action,...structuredClone(body)});if(hold)await hold;if(fail){const failure=fail;fail=null;throw failure;}
+    if(action==='people_send_booking')return {sent:true};
     let mutation;if(action!=='people_load'){
       mutation=ledger.get(body.request_id);
       if(!mutation){const id=body.id;
@@ -34,10 +35,11 @@ function fixture(){
     }
     return structuredClone({...state,...(mutation?{mutation}:{})});
   };
-  const window={document:doc,crypto,confirm:()=>consent,scrollTo(){},TrainMotion:{sync(){}}};
+  let motionSyncs=0,closed=false;
+  const window={document:doc,crypto,confirm:()=>consent,scrollTo(){},TrainMotion:{sync(){motionSyncs++;}}};
   vm.runInNewContext(fs.readFileSync(require.resolve('../miniapp-people.js'),'utf8'),{window,Uint8Array,console});
-  let working=false;const app=window.TrainPeople.create({api,document:doc,setWorking:value=>working=value,onChange(){},notice(){}});
-  return {app,els,radios,state,calls,confirm:value=>consent=value,fail:(status=409)=>fail=Object.assign(new Error('Concurrent edit'),{status}),ambiguous:()=>ambiguous=true,hold:()=>{hold=new Promise(resolve=>release=resolve);return ()=>{release();hold=null;};},working:()=>working};
+  let working=false;const app=window.TrainPeople.create({api,document:doc,bookingToken,close:()=>closed=true,setWorking:value=>working=value,onChange(){},notice(){}});
+  return {app,els,radios,state,calls,motionSyncs:()=>motionSyncs,closed:()=>closed,confirm:value=>consent=value,fail:(status=409)=>fail=Object.assign(new Error('Concurrent edit'),{status}),ambiguous:()=>ambiguous=true,hold:()=>{hold=new Promise(resolve=>release=resolve);return ()=>{release();hold=null;};},working:()=>working};
 }
 const submit=(ui,id)=>ui.els[id].events.submit({preventDefault(){}});
 const card=(ui,name)=>ui.els['people-records'].children.find(row=>row.children[0].children[0].textContent===name);
@@ -59,5 +61,27 @@ function identity(ui,code='۰۰۱۲۳۴۵۶۸۰'){ui.els['person-first-name'].va
   ui.els['people-contact'].onclick();assert.equal(ui.els['people-contact-panel'].hidden,false);ui.els['contact-person_name'].value='خریدار';ui.els['contact-phone_number'].value='۰۹۱۲۳۴۵۶۷۸۹';ui.els['contact-email'].value='';await submit(ui,'people-contact-form');assert.equal(ui.state.contact.phone_number,'09123456789');assert.equal(ui.els['people-root'].hidden,false);
   const direct=fixture();await direct.app.open('new_traveler');assert.equal(direct.els['people-person'].hidden,false,'A bot add-person link opens the form after loading');direct.app.back();await direct.app.open('new_list');assert.equal(direct.els['people-list'].hidden,false);direct.app.back();await direct.app.open('contact');assert.equal(direct.els['people-contact-panel'].hidden,false);
   const loading=fixture(),release=loading.hold(),pending=loading.app.open();await flush();assert.equal(loading.els['people-loading'].hidden,false);assert.equal(loading.app.canLeave(),false);release();await pending;assert.equal(loading.els['people-loading'].hidden,true);assert.equal(loading.working(),false);
-  console.log('PASS Passenger UI: masked/searchable history, list member switches, nested person creation, infant seat counts, edit/cancel, deletion, ambiguous retry, stale drafts, contact, direct links and loading');
+  const ticket='1'.repeat(32),booking=fixture(ticket);
+  await booking.app.open('lists');
+  assert.equal(booking.els['people-booking'].hidden,false);
+  const bookingButton=card(booking,'خانواده').children[2];
+  booking.fail(503);await bookingButton.onclick();
+  assert.equal(booking.closed(),false,'Keep the list open when Telegram delivery fails');
+  await bookingButton.onclick();
+  assert.deepEqual(booking.calls.at(-1),{action:'people_send_booking',ticket,id:11,version:'l1'});
+  assert.equal(booking.closed(),true);
+  await ui.app.open('lists');
+  assert.equal(card(ui,'خانواده').children.length,2,'Group booking starts from a ticket');
+  ui.els['people-add'].onclick();
+  ui.els['list-name'].value='خالی';
+  const syncs=ui.motionSyncs();
+  ui.els['member-search'].value='آزمایشی';ui.els['member-search'].oninput();
+  ui.els['people-list-form'].events.input({target:ui.els['member-search']});
+  assert.equal(ui.app.isDirty(),false,'Searching does not change the list draft');
+  await submit(ui,'people-list-form');
+  assert.match(ui.els['people-error'].textContent,/دست‌کم یک مسافر/);
+  const checkbox=ui.els['people-members'].children[0].children[1];
+  checkbox.checked=true;checkbox.onchange();
+  assert.equal(ui.motionSyncs(),syncs,'Typing and selecting members do not measure motion');
+  console.log('PASS Passenger UI: masked search, list checkboxes, nested person creation, seat counts, edit/cancel, deletion, retries, loading and ticket booking handoff');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark"><title>بلیط قطار</title>
-  <link rel="stylesheet" href="telegram-app.php?asset=style&amp;v=17">
+  <link rel="stylesheet" href="telegram-app.php?asset=style&amp;v=18">
   <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
-  <script src="telegram-app.php?asset=calendar&amp;v=17" defer></script><script src="telegram-app.php?asset=motion&amp;v=17" defer></script><script src="telegram-app.php?asset=people&amp;v=17" defer></script><script src="telegram-app.php?asset=app&amp;v=17" defer></script>
+  <script src="telegram-app.php?asset=calendar&amp;v=17" defer></script><script src="telegram-app.php?asset=motion&amp;v=17" defer></script><script src="telegram-app.php?asset=people&amp;v=18" defer></script><script src="telegram-app.php?asset=app&amp;v=18" defer></script>
 </head>
 <body>
 <div class="app">
@@ -67,30 +67,44 @@
     </section>
     <section id="success-view" hidden class="success"><div class="success-mark">✓</div><h1 id="success-title" tabindex="-1">سفر ثبت شد</h1><p id="success-summary"></p><p id="success-mode" class="intro">هشدار همهٔ قطارهای این سفر فعال است.</p><p id="success-check" class="intro" role="status" aria-live="polite"></p><p id="success-check-time" class="intro" hidden></p><button type="button" id="success-retry" class="secondary full" hidden>بررسی نتیجهٔ اولیه</button><p id="success-approval" class="notice" hidden>پایش پس از تأیید حساب توسط مدیر آغاز می‌شود.</p><button type="button" id="success-alerts" class="primary full">انتخاب قطارهای دلخواه</button><button type="button" id="success-trips" class="secondary full">دیدن سفرهای من</button></section>
     <section id="people-view" hidden aria-labelledby="people-title">
-      <div class="view-heading"><h1 id="people-title" tabindex="-1">مسافران</h1><div id="people-heading-actions" class="people-heading-actions" hidden><button type="button" id="people-contact-shortcut" class="text-button" data-people-control>تماس رزرو</button><button type="button" id="people-refresh" class="text-button" data-people-control>به‌روزرسانی</button></div></div>
+      <div class="view-heading"><h1 id="people-title" tabindex="-1">مسافران</h1><div id="people-heading-actions" class="people-heading-actions" hidden><button type="button" id="people-refresh" class="text-button" data-people-control>به‌روزرسانی</button></div></div>
       <div id="people-error" class="notice error" role="alert" hidden></div><button type="button" id="people-retry" class="secondary full" hidden data-people-control>تازه‌سازی فهرست</button>
       <div id="people-loading" class="loading-caption" role="status" hidden><span class="spinner" aria-hidden="true"></span><p>در حال دریافت مسافران و لیست‌ها…</p></div>
-      <div id="people-root" hidden><p class="intro">مسافران را یک‌بار ذخیره کن؛ برای رزروهای بعدی لیست بساز.</p>
-        <div id="people-tabs" class="people-tabs segment-track" role="group" aria-label="بخش مسافران"><button type="button" id="people-tabs-travelers" aria-pressed="true" data-people-control>مسافران سابق</button><button type="button" id="people-tabs-lists" aria-pressed="false" data-people-control>لیست‌های مسافران</button></div>
-        <div class="section-line"><p id="people-count" class="small"></p><button type="button" id="people-add" class="secondary" data-people-control>+ افزودن مسافر</button></div>
+      <div id="people-root" hidden>
+        <div id="people-booking" class="people-booking" hidden>
+          <strong>رزرو گروهی برای این بلیت</strong>
+          <p class="small">لیست هم‌سفرهایت را انتخاب کن و رزرو را در گفت‌وگوی ربات تأیید کن.</p>
+        </div>
+        <div id="people-tabs" class="people-tabs segment-track" role="group" aria-label="بخش مسافران"><button type="button" id="people-tabs-travelers" aria-pressed="true" data-people-control>مسافران ذخیره‌شده</button><button type="button" id="people-tabs-lists" aria-pressed="false" data-people-control>لیست‌های رزرو</button></div>
+        <div class="section-line"><p id="people-count" class="small"></p><button type="button" id="people-add" class="primary" data-people-control>+ افزودن مسافر</button></div>
         <label class="search-box"><span class="sr-only">جست‌وجوی مسافران یا لیست‌ها</span><input id="people-search" type="search" placeholder="نام یا کد ملی مسافر" autocomplete="off" data-people-control></label>
         <div id="people-records" class="people-records"></div><p id="people-empty" class="empty" hidden></p>
         <button type="button" id="people-contact" class="contact-entry" data-people-control><span><strong>اطلاعات تماس رزرو</strong><small id="people-contact-status">نام، شمارهٔ همراه و ایمیل خریدار</small></span><span aria-hidden="true">‹</span></button>
         <p class="small">لیست‌های این بخش برای رزرو بلیط در ربات هم در دسترس‌اند.</p>
       </div>
-      <div id="people-person" hidden><p class="intro">مشخصات مسافر را مطابق مدارک هویتی وارد کن.</p><form id="person-form" novalidate>
-        <div class="card"><div class="two-fields"><label for="person-first-name">نام<input id="person-first-name" maxlength="80" autocomplete="off" data-people-control></label><label for="person-last-name">نام خانوادگی<input id="person-last-name" maxlength="100" autocomplete="off" data-people-control></label></div><label class="text-field" for="person-national-code">کد ملی<input id="person-national-code" inputmode="numeric" maxlength="10" dir="ltr" autocomplete="off" data-people-control><span class="small">۱۰ رقم، با حفظ صفرهای ابتدای کد</span></label></div>
-        <fieldset class="card"><legend>گروه سنی</legend><div id="person-age-choices" class="choices segment-track"><label><input type="radio" name="person-age" value="0" checked data-people-control><span>بزرگسال</span></label><label><input type="radio" name="person-age" value="1" data-people-control><span>کودک</span></label><label><input type="radio" name="person-age" value="2" data-people-control><span>نوزاد</span></label></div></fieldset>
-        <fieldset class="card"><legend>جنسیت</legend><div id="person-gender-choices" class="choices segment-track"><label><input type="radio" name="person-gender" value="1" data-people-control><span>آقا</span></label><label><input type="radio" name="person-gender" value="2" data-people-control><span>خانم</span></label></div></fieldset>
-        <div class="card"><label class="toggle-row"><span><strong>نیاز به ویلچر</strong><small>این ترجیح برای رزرو همین مسافر ثبت می‌شود.</small></span><input type="checkbox" id="person-wheelchair" role="switch" data-people-control></label></div>
+      <div id="people-person" hidden><p class="intro">مشخصات مسافر را مطابق مدرک هویتی وارد کن.</p><form id="person-form" novalidate>
+        <div class="card people-fields">
+          <div class="two-fields"><label for="person-first-name">نام<input id="person-first-name" dir="auto" maxlength="80" autocomplete="off" required data-people-control></label><label for="person-last-name">نام خانوادگی<input id="person-last-name" dir="auto" maxlength="100" autocomplete="off" required data-people-control></label></div>
+          <label class="text-field" for="person-national-code">کد ملی<input id="person-national-code" inputmode="numeric" maxlength="10" dir="ltr" autocomplete="off" aria-describedby="person-code-hint" required data-people-control></label>
+          <p id="person-code-hint" class="small">۱۰ رقم، با حفظ صفرهای ابتدای کد</p>
+        </div>
+        <div class="card people-fields people-person-options">
+          <fieldset><legend>گروه سنی</legend><div id="person-age-choices" class="choices segment-track"><label><input type="radio" name="person-age" value="0" checked data-people-control><span>بزرگسال</span></label><label><input type="radio" name="person-age" value="1" data-people-control><span>کودک</span></label><label><input type="radio" name="person-age" value="2" data-people-control><span>نوزاد</span></label></div></fieldset>
+          <fieldset><legend>جنسیت</legend><div id="person-gender-choices" class="choices segment-track"><label><input type="radio" name="person-gender" value="1" required data-people-control><span>آقا</span></label><label><input type="radio" name="person-gender" value="2" data-people-control><span>خانم</span></label></div></fieldset>
+          <label class="toggle-row"><strong>نیاز به ویلچر</strong><input type="checkbox" id="person-wheelchair" role="switch" data-people-control></label>
+        </div>
         <div class="people-form-actions"><button type="button" id="person-cancel" class="secondary" data-people-control>بازگشت</button><button type="submit" class="primary" data-people-control>ذخیرهٔ مسافر</button></div>
       </form></div>
-      <div id="people-list" hidden><p class="intro">یک لیست برای خانواده یا هم‌سفرها بساز؛ اعضا بعداً هم قابل تغییرند.</p><form id="people-list-form" novalidate>
-        <label class="text-field" for="list-name">نام لیست<input id="list-name" maxlength="100" placeholder="مثلاً خانواده" autocomplete="off" data-people-control></label>
-        <div class="section-line"><h2>اعضای لیست</h2><button type="button" id="list-add-person" class="text-button" data-people-control>+ مسافر جدید</button></div>
-        <label class="search-box"><span class="sr-only">جست‌وجو برای انتخاب اعضا</span><input id="member-search" type="search" placeholder="نام یا کد ملی مسافر" autocomplete="off" data-people-control></label><p id="member-count" class="small" role="status"></p>
-        <div id="people-members" class="people-members"></div><p id="members-empty" class="empty" hidden></p><p class="small">نوزاد در تعداد افراد حساب می‌شود و صندلی جدا ندارد.</p>
-        <div class="people-form-actions"><button type="button" id="list-cancel" class="secondary" data-people-control>بازگشت</button><button type="submit" class="primary" data-people-control>ذخیرهٔ لیست</button></div>
+      <div id="people-list" hidden><form id="people-list-form" novalidate>
+        <div class="card people-fields"><label class="text-field" for="list-name">نام لیست<input id="list-name" dir="auto" maxlength="100" placeholder="مثلاً خانواده" autocomplete="off" required data-people-control></label></div>
+        <div class="section-line"><h2 id="member-heading">انتخاب هم‌سفرها</h2><button type="button" id="list-add-person" class="text-button" data-people-control>+ افزودن مسافر</button></div>
+        <label class="search-box"><span class="sr-only">جست‌وجو برای انتخاب اعضا</span><input id="member-search" type="search" placeholder="نام یا کد ملی مسافر" autocomplete="off" data-people-control></label>
+        <div id="people-members" class="people-members" role="group" aria-labelledby="member-heading"></div><p id="members-empty" class="empty" hidden></p>
+        <div class="people-list-footer">
+          <p id="member-count" role="status"></p>
+          <p id="member-infant-note" class="small" hidden>نوزاد صندلی جدا ندارد.</p>
+          <div class="people-form-actions"><button type="button" id="list-cancel" class="secondary" data-people-control>بازگشت</button><button type="submit" class="primary" data-people-control>ذخیرهٔ لیست</button></div>
+        </div>
       </form></div>
       <div id="people-contact-panel" hidden><p class="intro">این مشخصات برای هماهنگی و دریافت نتیجهٔ رزرو استفاده می‌شوند.</p><form id="people-contact-form" novalidate>
         <div class="card"><label class="text-field" for="contact-person_name">نام و نام خانوادگی خریدار<input id="contact-person_name" maxlength="160" autocomplete="name" data-people-control></label><label class="text-field" for="contact-phone_number">شمارهٔ همراه<input id="contact-phone_number" inputmode="tel" maxlength="16" placeholder="09…" dir="ltr" autocomplete="tel" data-people-control></label><label class="text-field" for="contact-email">ایمیل <span class="small">اختیاری</span><input id="contact-email" type="email" maxlength="254" dir="ltr" autocomplete="email" data-people-control></label></div>

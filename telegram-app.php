@@ -28,7 +28,11 @@ try {
     $action = $body['action'] ?? 'bootstrap';
     if (is_string($action) && str_starts_with($action,'people_')) {
         require_once __DIR__.'/passenger_app.php';
-        $data=$action==='people_load'?peopleSnapshot($db,$chat):peopleMutation($db,$chat,$action,$body);
+        $data = match ($action) {
+            'people_load' => peopleSnapshot($db, $chat),
+            'people_send_booking' => peopleSendBooking($db, $chat, $body),
+            default => peopleMutation($db, $chat, $action, $body),
+        };
     } elseif ($action === 'bootstrap') {
         $rows = followSql($db, 'SELECT * FROM user_trips WHERE chat_id=:chat ORDER BY id DESC', [':chat'=>$chat]);
         $trips = [];

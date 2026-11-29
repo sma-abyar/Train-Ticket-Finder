@@ -1244,7 +1244,7 @@ function handleCallbackQuery($callback_query)
     } elseif (strpos($data, 'wheelchair_') === 0) {
         $wheelchair = str_replace('wheelchair_', '', $data);
         handleSetTravelerWheelchair($chat_id, $wheelchair);
-    } elseif (strpos($data, 'reserve_list_') === 0 || strpos($data, 'reserve_token_') === 0) {
+    } elseif (strpos($data, 'reserve_list_') === 0 || strpos($data, 'reserve_token_') === 0 || strpos($data, 'reserve_group_') === 0) {
         // اضافه کردن لاگ
         // file_put_contents('debug.log', "Received callback: " . $data . "\n", FILE_APPEND);
         handleListReservation($data, $chat_id);
@@ -2383,7 +2383,7 @@ function modifyTicketMessage($message, $userTrip, $ticket, $lists)
         'callback_data'=>'train_mute_' . $userTrip['id'] . '_' . substr(trainFollowKey($ticket), 0, 24)]];
     $keyboard[] = [['text'=>'فیلترهای این سفر', 'callback_data'=>'trip_settings_' . $userTrip['id']]];
     $callbackDb=initDatabase();
-    $keyboard[]=[['text'=>'انتخاب یا به‌روزرسانی لیست رزرو','callback_data'=>ticketListPickerCallback($callbackDb,$userTrip,$ticket)]];
+    $keyboard[]=[['text'=>'رزرو گروهی با لیست مسافران','callback_data'=>ticketListPickerCallback($callbackDb,$userTrip,$ticket)]];
 
     // اضافه کردن دکمه برای هر لیست
     foreach ($lists as $list) {
@@ -2419,11 +2419,20 @@ function handleListReservation($callback_data, $chat_id)
     // file_put_contents('debug.log', "Starting handleListReservation with data: " . $callback_data . "\n", FILE_APPEND);
 
     // استخراج شناسه لیست و بلیط
-    $resolved = strpos($callback_data, 'reserve_token_')===0 ? resolveTicketReservation(initDatabase(),(string)$chat_id,$callback_data) : null;
+    $group = str_starts_with($callback_data, 'reserve_group_');
+    $usesToken = $group || str_starts_with($callback_data, 'reserve_token_');
+    $db = $usesToken ? initDatabase() : null;
+    $resolved = $db ? resolveTicketReservation($db, (string) $chat_id, $callback_data) : null;
     $parts = explode('_', $callback_data);
-    if ($resolved === null && (strpos($callback_data,'reserve_token_')===0 || count($parts) !== 5)) {
+    if ($resolved === null && ($usesToken || count($parts) !== 5)) {
         file_put_contents('debug.log', "Invalid callback data format\n", FILE_APPEND);
         return sendMessage($chat_id,'دکمهٔ رزرو منقضی شده یا معتبر نیست. از پیام تازهٔ بلیط دوباره اقدام کن.',null,true,null);
+    }
+    if ($group) {
+        require_once __DIR__.'/passenger_app.php';
+        if (!peopleConfirmBooking($db, (string) $chat_id, $resolved, $callback_data)) {
+            return sendMessage($chat_id, 'لیست یا مشخصات مسافران تغییر کرده است. لیست را دوباره از پیام بلیت انتخاب کن.', null, true, null);
+        }
     }
 
     $list_id = $resolved['list_id'] ?? $parts[2];

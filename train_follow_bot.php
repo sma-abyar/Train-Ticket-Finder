@@ -103,15 +103,28 @@ function ticketListPickerCallback(SQLite3 $db, array $trip, array $ticket): stri
     return 'ticket_lists_'.$token;
 }
 
+function currentTicketListContext(SQLite3 $db, string $chat, string $token): ?array
+{
+    $context = resolveTicketReservation($db, $chat, 'reserve_token_'.$token);
+    return $context && (int) $context['list_id'] === 0 ? $context : null;
+}
+
 function showCurrentTicketLists($chatId, string $token): void
 {
-    $context=resolveTicketReservation(initDatabase(),(string)$chatId,'reserve_token_'.$token);
-    if(!$context||(int)$context['list_id']!==0){sendMessage($chatId,'دکمهٔ انتخاب لیست منقضی شده یا برای این حساب نیست. از پیام بلیط خودت اقدام کن.',null,true,null);return;}
-    $db=initDatabase();$rows=[];
+    $db=initDatabase();
+    $context=currentTicketListContext($db,(string)$chatId,$token);
+    if(!$context){sendMessage($chatId,'دکمهٔ انتخاب لیست منقضی شده یا برای این حساب نیست. از پیام بلیط خودت اقدام کن.',null,true,null);return;}
+    $rows=[];
     foreach(listTravelerLists($chatId)as$list){if($list['member_count']<1)continue;$callback=ticketReservationCallback($db,(string)$chatId,(int)$list['id'],$context['ticket_id'],(int)$context['coupe']);$rows[]=[['text'=>'رزرو برای '.$list['name'].' ('.$list['member_count'].' نفر)','callback_data'=>$callback]];}
-    $url=trainMiniAppUrl('people');$rows[]=$url?[['text'=>'مدیریت مسافران و لیست‌ها','web_app'=>['url'=>$url.'&section=lists']]]:[['text'=>'ساخت لیست مسافران','callback_data'=>'add_traveler_list']];
+    $message=$rows?'یکی از لیست‌ها را برای رزرو این بلیت انتخاب کن.':'برای رزرو این بلیت، یک لیست مسافر بساز.';
+    $url=trainMiniAppUrl('people');
+    if($url){
+        array_unshift($rows,[['text'=>'انتخاب یا ساخت لیست در مینی‌اپ','web_app'=>['url'=>$url.'&section=lists&ticket='.$token]]]);
+    }else{
+        $rows[]=[['text'=>'ساخت لیست مسافران','callback_data'=>'add_traveler_list']];
+    }
     $rows[]=[['text'=>'دوباره خواندن لیست‌های رزرو','callback_data'=>'ticket_lists_'.$token]];
-    sendMessage($chatId,'لیست‌های فعلی برای رزرو همین بلیط. پس از ساخت یا ویرایش لیست در مینی‌اپ، دکمهٔ دوباره‌خواندن را بزن. ظرفیت نهایی هنگام رزرو بررسی می‌شود.',['inline_keyboard'=>$rows],true,null);
+    sendMessage($chatId,$message,['inline_keyboard'=>$rows],true,null);
 }
 
 function trainTripManagementKeyboard(int $tripId): array

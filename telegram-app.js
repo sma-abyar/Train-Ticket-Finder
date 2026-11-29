@@ -484,11 +484,16 @@
   window.addEventListener('beforeunload',e=>{if(alertDirty||preferencesDirty||people?.isDirty()){e.preventDefault();e.returnValue='';}});
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&boot)syncToday();});
   $('retry-start').onclick=init;
-  people=window.TrainPeople?.create({api,notice,setWorking:value=>setBusy(value,'people'),onChange:()=>{syncBack();markClose();}})||null;
+  const launch=new URLSearchParams(location.search);
+  people=window.TrainPeople?.create({
+    api,notice,bookingToken:launch.get('view')==='people'?launch.get('ticket'):null,
+    close:()=>tg?.close?.(),setWorking:value=>setBusy(value,'people'),
+    onChange:()=>{syncBack();markClose();}
+  })||null;
   async function init(){tg?.ready();tg?.expand();$('retry-start').hidden=true;$('loading').hidden=false;$('main').hidden=true;$('bottom-navigation').hidden=true;notice('');try{
     if(!tg?.initData)throw new Error('این صفحه را از دکمهٔ «ثبت سفر» یا «سفرهای من» داخل ربات تلگرام باز کن تا ورودت تأیید شود.');
     boot=await api('bootstrap');bootAt=Date.now();todayDate=new Date(boot.today+'T12:00:00Z');today=C.key(C.parts(todayDate));restore();[year,month]=(draft.date||today).split('-').map(Number);renderStations();renderQuick();renderCalendar();fillDraftFields();renderTrips();setStep(1);$('main').hidden=false;$('bottom-navigation').hidden=false;$('loading').hidden=true;
-    const params=new URLSearchParams(location.search),id=Number(params.get('trip_id'));if(params.get('view')==='people')await openPeople(params.get('section')||'travelers');else if(id>0&&Number.isSafeInteger(id))await openAlerts(id);else if(params.get('view')==='trips'||params.get('view')==='alerts')showView('trips',params.get('view'));else showView('create');
+    const id=Number(launch.get('trip_id'));if(launch.get('view')==='people')await openPeople(launch.get('section')||'travelers');else if(id>0&&Number.isSafeInteger(id))await openAlerts(id);else if(launch.get('view')==='trips'||launch.get('view')==='alerts')showView('trips',launch.get('view'));else showView('create');
   }catch(error){$('loading').hidden=true;$('retry-start').hidden=!tg?.initData;notice(error.message,true);}}
   init();
 })();
