@@ -3,14 +3,15 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="light dark"><title>بلیط قطار</title>
-  <link rel="stylesheet" href="telegram-app.php?asset=style&amp;v=18">
+  <link rel="stylesheet" href="telegram-app.php?asset=style&amp;v=26">
   <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
-  <script src="telegram-app.php?asset=calendar&amp;v=17" defer></script><script src="telegram-app.php?asset=motion&amp;v=17" defer></script><script src="telegram-app.php?asset=people&amp;v=18" defer></script><script src="telegram-app.php?asset=app&amp;v=18" defer></script>
+  <script src="telegram-app.php?asset=calendar&amp;v=17" defer></script><script src="telegram-app.php?asset=motion&amp;v=19" defer></script><script src="telegram-app.php?asset=people&amp;v=23" defer></script><script src="telegram-app.php?asset=app&amp;v=24" defer></script>
 </head>
 <body>
 <div class="app">
   <header class="brand"><a href="#create" aria-label="سفر جدید" class="brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="15" rx="4"/><path d="M5 11h14M9 6h6M8 21l2-3m6 3-2-3"/><circle cx="9" cy="14.5" r=".7"/><circle cx="15" cy="14.5" r=".7"/></svg><span>بلیط قطار</span></a><button type="button" id="theme-toggle" aria-label="تغییر ظاهر روشن و تیره" class="theme-toggle">◐</button></header>
   <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+  <div id="completion-notice" class="notice" role="status" aria-live="polite" aria-atomic="true"></div>
   <section id="loading" class="loading-screen" role="status" aria-live="polite" aria-label="در حال آماده‌کردن سفرها">
     <div class="loading-emblem" aria-hidden="true"><svg viewBox="0 0 64 64"><rect x="15" y="8" width="34" height="41" rx="12"/><path d="M15 30h34M25 17h14M20 57l7-8m17 8-7-8"/><circle cx="25" cy="39" r="2"/><circle cx="39" cy="39" r="2"/></svg></div>
     <h1>سفرهایت را آماده می‌کنیم</h1><p>در حال دریافت اطلاعات حساب و سفرها</p><div class="loading-line" aria-hidden="true"></div>
@@ -24,22 +25,22 @@
       <ol id="trip-steps" class="steps segment-track" aria-label="مراحل ثبت سفر"><li data-step="1">۱ <span>مسیر و تاریخ</span></li><li data-step="2">۲ <span>ترجیحات سفر</span></li><li data-step="3">۳ <span>تأیید نهایی</span></li></ol>
       <form id="trip-form" novalidate>
         <div id="step-1" class="step-panel">
-          <div class="route-card"><button type="button" class="station" id="origin"><span class="field-label">مبدأ</span><strong id="origin-name">انتخاب شهر مبدأ</strong></button><button type="button" id="swap" class="swap" aria-label="جابه‌جایی مبدأ و مقصد">⇅</button><button type="button" class="station" id="destination"><span class="field-label">مقصد</span><strong id="destination-name">انتخاب شهر مقصد</strong></button></div>
+          <div class="route-card" aria-live="polite"><button type="button" class="station" id="origin" aria-haspopup="dialog"><span class="field-label">مبدأ</span><strong id="origin-name">انتخاب شهر مبدأ</strong></button><button type="button" id="swap" class="swap" aria-label="جابه‌جایی مبدأ و مقصد">⇅</button><button type="button" class="station" id="destination" aria-haspopup="dialog"><span class="field-label">مقصد</span><strong id="destination-name">انتخاب شهر مقصد</strong></button></div>
           <div class="section-line"><h2 id="date-label">تاریخ حرکت</h2><span class="small">تقویم شمسی</span></div>
-          <div class="quick-dates segment-track" id="quick-dates"></div>
-          <button type="button" id="open-calendar" class="date-field" aria-labelledby="date-label selected-date"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 11h16M8 15h2m4 0h2m-8 3h2"/></svg><span><strong id="selected-date">انتخاب از تقویم شمسی</strong></span><span class="date-arrow">‹</span></button>
+          <div class="quick-dates" id="quick-dates" role="group" aria-label="انتخاب سریع تاریخ"></div>
+          <button type="button" id="open-calendar" class="date-field" aria-labelledby="date-label selected-date" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="3"/><path d="M8 3v4m8-4v4M4 11h16M8 15h2m4 0h2m-8 3h2"/></svg><span><strong id="selected-date" aria-live="polite">انتخاب از تقویم شمسی</strong></span><span class="date-arrow" aria-hidden="true">‹</span></button>
           <p class="hint">فقط برای همین تاریخ جست‌وجو می‌کنیم؛ می‌توانی برای روزهای دیگر هم سفر جدا ثبت کنی.</p>
         </div>
         <div id="step-2" class="step-panel" hidden>
           <div id="route-strip" class="route-strip"></div>
-          <div class="card"><div class="section-line"><div><h2>تعداد صندلی</h2><p class="small">ظرفیت لازم برای ارسال هشدار</p></div><div class="counter"><button type="button" id="minus" aria-label="یک مسافر کمتر">−</button><output id="count">۱</output><button type="button" id="plus" aria-label="یک مسافر بیشتر">+</button></div></div><label class="toggle-row"><span><strong>ظرفیت کمتر هم خبر بده</strong><small>اگر برای همه جا نبود، باز هم مطلع می‌شوم.</small></span><input type="checkbox" id="partial" role="switch"></label></div>
-          <fieldset class="card"><legend>نوع سهمیه</legend><div id="quota-choices" class="choices segment-track"><label><input type="radio" name="quota" value="0" checked><span>عادی</span></label><label><input type="radio" name="quota" value="1"><span>ویژه برادران</span></label><label><input type="radio" name="quota" value="2"><span>ویژه خواهران</span></label></div><label class="toggle-row"><span><strong>کوپهٔ دربست</strong><small>جست‌وجو با شرایط کوپهٔ دربست انجام شود.</small></span><input type="checkbox" id="coupe" role="switch"></label></fieldset>
+          <div class="card"><div class="section-line"><div><h2>تعداد صندلی</h2><p class="small">ظرفیت لازم برای ارسال هشدار</p></div><div class="counter"><button type="button" id="minus" aria-label="یک مسافر کمتر">−</button><output id="count">۱</output><button type="button" id="plus" aria-label="یک مسافر بیشتر">+</button></div></div><label class="toggle-row"><span><strong>ظرفیت کمتر هم خبر بده</strong><small>اگر برای همه جا نبود، باز هم مطلع می‌شوم.</small></span><span class="toggle-control"><input type="checkbox" id="partial" role="switch"><span class="switch-track" aria-hidden="true"></span><span class="switch-label" data-off="خاموش" data-on="روشن" aria-hidden="true"></span></span></label></div>
+          <fieldset class="card"><legend>نوع سهمیه</legend><div id="quota-choices" class="choices segment-track"><label><input type="radio" name="quota" value="0" checked><span>عادی</span></label><label><input type="radio" name="quota" value="1"><span>ویژه برادران</span></label><label><input type="radio" name="quota" value="2"><span>ویژه خواهران</span></label></div><label class="toggle-row"><span><strong>کوپهٔ دربست</strong><small>جست‌وجو با شرایط کوپهٔ دربست انجام شود.</small></span><span class="toggle-control"><input type="checkbox" id="coupe" role="switch"><span class="switch-track" aria-hidden="true"></span><span class="switch-label" data-off="خاموش" data-on="روشن" aria-hidden="true"></span></span></label></fieldset>
           <details class="card" id="advanced"><summary>ترجیحات بیشتر <span>اختیاری</span></summary><div class="advanced-body" id="filter-fields"><fieldset><legend>نوع قطار</legend><div class="choices"><label><input type="checkbox" name="train-type" value="compartment_4"><span>۴ نفره</span></label><label><input type="checkbox" name="train-type" value="compartment_6"><span>۶ نفره</span></label><label><input type="checkbox" name="train-type" value="seated"><span>سالنی</span></label></div></fieldset><div class="time-range-fields"><button type="button" id="open-time-from" class="time-range-field" aria-haspopup="dialog" aria-describedby="time-range-help"><span class="field-label">حرکت از ساعت</span><strong id="time-from-display">بدون محدودیت</strong><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></button><button type="button" id="open-time-to" class="time-range-field" aria-haspopup="dialog" aria-describedby="time-range-help"><span class="field-label">تا ساعت</span><strong id="time-to-display">بدون محدودیت</strong><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg></button></div><input type="hidden" id="time-from"><input type="hidden" id="time-to"><p id="time-range-help" class="small">ساعت ۲۴ساعته؛ بازهٔ ۲۲ تا ۶ یعنی حرکت در طول شب.</p><div class="two-fields"><label>حداقل قیمت (تومان)<input id="min-price" inputmode="numeric" placeholder="بدون محدودیت" maxlength="12"></label><label>حداکثر قیمت (تومان)<input id="max-price" inputmode="numeric" placeholder="بدون محدودیت" maxlength="12"></label></div><label class="text-field">شرکت‌های دلخواه<input id="companies" placeholder="مثلاً فدک، رجا" maxlength="300"><span class="small">خالی بگذار تا همهٔ شرکت‌ها بررسی شوند؛ نام‌ها را با «،» جدا کن.</span></label></div></details>
           <p class="hint">گزینه‌های رزرو و خدمات ویژه مثل ویلچر در مرحلهٔ خرید بلیط بررسی می‌شوند.</p>
         </div>
         <div id="step-3" class="step-panel" hidden><div class="ticket-review"><h2 id="review-route"></h2><div class="ticket-rule"></div><dl id="review-details"></dl><button type="button" id="edit-route" class="text-button">ویرایش مسیر و تاریخ</button></div><div class="info-card"><span class="info-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5zM10 21h4M12 2v2"/></svg></span><div><strong>هشدار برای همهٔ قطارها روشن است</strong><p>پس از ثبت، می‌توانی فقط قطارهای دلخواهت را انتخاب کنی؛ حتی قطارهایی که فعلاً ناموجودند.</p></div></div><p class="small">این کار درخواست پایش بلیط را ثبت می‌کند. خرید و پرداخت در سایت فروشنده انجام می‌شود.</p></div>
         <div id="form-error" class="notice error" role="alert" hidden></div>
-        <div class="form-actions"><button type="button" id="back" class="secondary">بازگشت به سفرها</button><button type="submit" id="continue" class="primary">ادامه</button></div>
+        <div class="form-actions"><button type="submit" id="continue" class="primary">ادامه</button></div>
       </form>
     </section>
     <section id="trips-view" hidden aria-labelledby="trips-title"><div class="view-heading"><h1 id="trips-title" tabindex="-1">سفرهای من</h1><button id="new-trip" class="secondary" type="button">+ سفر جدید</button></div><p class="intro">هشدارها و تنظیمات هر مسیر را مدیریت کن.</p><div id="approval" class="notice" hidden>حساب شما در انتظار تأیید است. سفر ذخیره می‌شود؛ پایش پس از تأیید مدیر آغاز خواهد شد.</div><div id="trip-list" class="trip-list"></div></section>
@@ -55,9 +56,9 @@
             <label><input type="radio" name="alert-mode" value="none"><span>خاموش کردن همه<small>برای این سفر هیچ هشداری نیاید.</small></span></label>
           </fieldset>
         </details>
-        <div class="section-line"><h2>قطارهای این مسیر</h2><button id="refresh-trains" type="button" class="text-button">به‌روزرسانی</button></div>
-        <p id="refresh-status" class="inline-loading" role="status" hidden><span class="spinner" aria-hidden="true"></span>در حال به‌روزرسانی موجودی…</p>
-        <label class="search-box"><span class="sr-only">جست‌وجوی قطار</span><input id="train-search" type="search" placeholder="نام، شماره یا ساعت قطار"></label>
+        <div class="section-line"><h2>قطارهای این مسیر</h2><button id="refresh-trains" type="button" class="text-button"><span>به‌روزرسانی</span><span class="spinner" aria-hidden="true"></span></button></div>
+        <p id="refresh-status" class="sr-only" role="status" hidden>در حال به‌روزرسانی موجودی…</p>
+        <label class="search-box"><span class="sr-only">جست‌وجوی قطار</span><input id="train-search" type="search" placeholder="نام، شماره یا ساعت قطار" autocomplete="off"></label>
         <div id="train-filters" class="train-filters segment-track" role="group" aria-label="نمایش قطارها"><button id="filter-all" type="button" aria-pressed="true">همه</button><button id="filter-on" type="button" aria-pressed="false">هشدار روشن</button><button id="filter-stock" type="button" aria-pressed="false">دارای ظرفیت</button></div>
         <div id="alert-feedback" class="alert-feedback"><span id="alert-count" role="status" aria-live="polite"></span><button type="button" id="save-alerts" class="text-button" hidden>تلاش دوباره</button></div>
         <div id="train-list"></div><p id="train-empty" class="empty" hidden>قطاری با این مشخصات پیدا نشد.</p>
@@ -91,14 +92,14 @@
         <div class="card people-fields people-person-options">
           <fieldset><legend>گروه سنی</legend><div id="person-age-choices" class="choices segment-track"><label><input type="radio" name="person-age" value="0" checked data-people-control><span>بزرگسال</span></label><label><input type="radio" name="person-age" value="1" data-people-control><span>کودک</span></label><label><input type="radio" name="person-age" value="2" data-people-control><span>نوزاد</span></label></div></fieldset>
           <fieldset><legend>جنسیت</legend><div id="person-gender-choices" class="choices segment-track"><label><input type="radio" name="person-gender" value="1" required data-people-control><span>آقا</span></label><label><input type="radio" name="person-gender" value="2" data-people-control><span>خانم</span></label></div></fieldset>
-          <label class="toggle-row"><strong>نیاز به ویلچر</strong><input type="checkbox" id="person-wheelchair" role="switch" data-people-control></label>
+          <label class="toggle-row"><strong>نیاز به ویلچر</strong><span class="toggle-control"><input type="checkbox" id="person-wheelchair" role="switch" data-people-control><span class="switch-track" aria-hidden="true"></span><span class="switch-label" data-off="خاموش" data-on="روشن" aria-hidden="true"></span></span></label>
         </div>
         <div class="people-form-actions"><button type="button" id="person-cancel" class="secondary" data-people-control>بازگشت</button><button type="submit" class="primary" data-people-control>ذخیرهٔ مسافر</button></div>
       </form></div>
       <div id="people-list" hidden><form id="people-list-form" novalidate>
         <div class="card people-fields"><label class="text-field" for="list-name">نام لیست<input id="list-name" dir="auto" maxlength="100" placeholder="مثلاً خانواده" autocomplete="off" required data-people-control></label></div>
         <div class="section-line"><h2 id="member-heading">انتخاب هم‌سفرها</h2><button type="button" id="list-add-person" class="text-button" data-people-control>+ افزودن مسافر</button></div>
-        <label class="search-box"><span class="sr-only">جست‌وجو برای انتخاب اعضا</span><input id="member-search" type="search" placeholder="نام یا کد ملی مسافر" autocomplete="off" data-people-control></label>
+        <label class="search-box"><span class="sr-only">جست‌وجو برای انتخاب اعضا</span><input id="member-search" type="search" placeholder="نام یا کد ملی مسافر" autocomplete="off" enterkeyhint="search" data-people-control></label>
         <div id="people-members" class="people-members" role="group" aria-labelledby="member-heading"></div><p id="members-empty" class="empty" hidden></p>
         <div class="people-list-footer">
           <p id="member-count" role="status"></p>
@@ -115,16 +116,53 @@
   <nav hidden id="bottom-navigation" class="bottom-nav segment-track" aria-label="بخش‌های مینی‌اپ"><button type="button" data-nav="trips"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="17" rx="3"/><path d="M8 2v4m8-4v4M8 11h8m-8 5h5"/></svg>سفرهای من</button><button type="button" data-nav="create"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>سفر جدید</button><button type="button" data-nav="people"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 4a3 3 0 0 1 0 6m2 5a5 5 0 0 1 3 4v2"/></svg>مسافران</button><button type="button" data-nav="alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17h14l-2-3V9a5 5 0 0 0-10 0v5zM10 21h4M12 2v2"/></svg>هشدارها</button></nav>
 </div>
 <dialog id="delete-dialog" aria-labelledby="delete-title"><h2 id="delete-title">این سفر حذف شود؟</h2><p id="delete-trip-summary" class="route-strip"></p><p class="small">هشدارهای این سفر هم متوقف می‌شوند. اگر دوباره آن را خواستی، باید سفر جدید ثبت کنی.</p><div class="dialog-actions"><button type="button" id="cancel-delete" class="secondary">نگه داشتن سفر</button><button type="button" id="confirm-delete" class="primary danger-button">حذف سفر</button></div></dialog>
-<dialog id="date-dialog" aria-labelledby="date-title"><div class="sheet-heading"><div><div class="eyebrow">زمان سفر تو</div><h2 id="date-title">انتخاب روز حرکت</h2></div><button type="button" id="close-calendar" class="icon-button" aria-label="بستن تقویم">×</button></div><div class="calendar"><div class="calendar-heading"><button type="button" id="previous-month" class="icon-button" aria-label="ماه قبل">‹</button><h3 id="month-title" aria-live="polite"></h3><button type="button" id="next-month" class="icon-button" aria-label="ماه بعد">›</button></div><div class="weekdays" aria-hidden="true"><span>ش</span><span>ی</span><span>د</span><span>س</span><span>چ</span><span>پ</span><span>ج</span></div><div id="calendar-days" class="calendar-days" role="group" aria-label="روزهای ماه"></div><div class="date-caption" id="date-caption">یک روز را انتخاب کن</div></div><p class="small">نقطهٔ زیر عدد، امروز را نشان می‌دهد. روزهای گذشته قابل انتخاب نیستند.</p><button type="button" id="calendar-back" class="secondary full">بازگشت به سفر</button></dialog>
-<dialog id="city-dialog" aria-labelledby="city-title"><div class="sheet-heading"><div><div class="eyebrow">ایستگاه قطار</div><h2 id="city-title">انتخاب شهر</h2></div><button type="button" id="close-city" class="icon-button" aria-label="بستن انتخاب شهر">×</button></div><label class="search-box"><span class="sr-only">جست‌وجوی شهر</span><input type="search" id="city-search" placeholder="نام شهر را بنویس…" autocomplete="off"></label><div id="city-list" class="city-list"></div><p class="small">ایستگاه‌های پشتیبانی‌شدهٔ فعلی</p><button type="button" id="city-back" class="secondary full">بازگشت به انتخاب مسیر</button></dialog>
+<dialog id="date-dialog" aria-labelledby="date-title">
+  <div class="sheet-heading">
+    <h2 id="date-title">انتخاب روز حرکت</h2>
+    <button type="button" id="close-calendar" class="icon-button" aria-label="بستن تقویم" autofocus>×</button>
+  </div>
+  <div class="calendar-heading">
+    <button type="button" id="previous-month" class="icon-button" aria-label="ماه قبل">›</button>
+    <h3 id="month-title" aria-live="polite"></h3>
+    <button type="button" id="next-month" class="icon-button" aria-label="ماه بعد">‹</button>
+  </div>
+  <div id="calendar-scroll" class="calendar dialog-scroll">
+    <div class="weekdays" aria-hidden="true"><span>ش</span><span>ی</span><span>د</span><span>س</span><span>چ</span><span>پ</span><span>ج</span></div>
+    <div id="calendar-days" class="calendar-days" role="group" aria-label="روزهای ماه"></div>
+  </div>
+  <div class="date-footer">
+    <p id="date-caption" class="date-caption" role="status">روز حرکت را انتخاب کن</p>
+    <div class="dialog-actions">
+      <button type="button" id="calendar-back" class="secondary">انصراف</button>
+      <button type="button" id="apply-date" class="primary" disabled>تأیید تاریخ</button>
+    </div>
+  </div>
+</dialog>
+<dialog id="city-dialog" aria-labelledby="city-title">
+  <div class="sheet-heading">
+    <h2 id="city-title">انتخاب شهر</h2>
+    <button type="button" id="close-city" class="icon-button" aria-label="بستن انتخاب شهر" autofocus>×</button>
+  </div>
+  <div class="city-search-field">
+    <label class="search-box"><span class="sr-only">جست‌وجوی شهر</span><input type="search" id="city-search" placeholder="نام شهر را بنویس…" autocomplete="off" enterkeyhint="search"></label>
+    <button type="button" id="clear-city-search" class="icon-button" aria-label="پاک کردن جست‌وجوی شهر" hidden>×</button>
+  </div>
+  <div class="city-results">
+    <div id="city-list" class="city-list dialog-scroll" role="group" aria-label="شهرها"></div>
+    <p id="city-empty" class="empty" role="status" hidden>شهری پیدا نشد. نام دیگری را امتحان کن.</p>
+  </div>
+</dialog>
 <dialog id="time-dialog" class="time-sheet" aria-labelledby="time-title" aria-describedby="time-explanation">
   <div class="sheet-heading"><div><h2 id="time-title">بازهٔ ساعت حرکت</h2><p id="time-explanation" class="small">ابتدا و انتهای بازه را به ساعت ۲۴ساعته انتخاب کن.</p></div><button type="button" id="close-time" class="icon-button" aria-label="بستن انتخاب ساعت">×</button></div>
-  <div id="time-endpoints" class="time-endpoints segment-track" role="group" aria-label="انتخاب ابتدا یا انتهای بازه"><button type="button" id="time-side-from" aria-pressed="true"><span>از ساعت</span><strong id="time-draft-from">۰۰:۰۰</strong></button><button type="button" id="time-side-to" aria-pressed="false"><span>تا ساعت</span><strong id="time-draft-to">۲۴:۰۰</strong></button></div>
-  <p id="time-editing-label" class="time-editing-label">تنظیم ساعت شروع</p>
-  <div class="clock-editor" dir="ltr"><div class="clock-unit"><button type="button" id="hour-plus" aria-label="یک ساعت بعد">+</button><label for="clock-hour">ساعت</label><input id="clock-hour" type="text" inputmode="numeric" maxlength="2" autocomplete="off" aria-describedby="clock-error"><button type="button" id="hour-minus" aria-label="یک ساعت قبل">−</button></div><span class="clock-colon" aria-hidden="true">:</span><div class="clock-unit"><button type="button" id="minute-plus" aria-label="پنج دقیقه بعد">+</button><label for="clock-minute">دقیقه</label><input id="clock-minute" type="text" inputmode="numeric" maxlength="2" autocomplete="off" aria-describedby="clock-error"><button type="button" id="minute-minus" aria-label="پنج دقیقه قبل">−</button></div></div>
-  <div class="minute-shortcuts" role="group" aria-label="دقیقه‌های رایج"><button type="button" id="minute-00">۰۰</button><button type="button" id="minute-15">۱۵</button><button type="button" id="minute-30">۳۰</button><button type="button" id="minute-45">۴۵</button></div>
-  <p id="clock-error" class="notice error" role="alert" hidden></p><p id="time-range-note" class="time-range-note" role="status">همهٔ ساعت‌های روز</p>
-  <div class="dialog-actions"><button type="button" id="cancel-time" class="secondary">انصراف</button><button type="button" id="apply-time" class="primary">تأیید بازه</button></div><button type="button" id="clear-time" class="text-button time-clear">حذف محدودیت ساعت</button>
+  <div id="time-scroll" class="dialog-scroll">
+    <div id="time-endpoints" class="time-endpoints segment-track" role="group" aria-label="انتخاب ابتدا یا انتهای بازه"><button type="button" id="time-side-from" aria-pressed="true"><span>از ساعت</span><strong id="time-draft-from">۰۰:۰۰</strong></button><button type="button" id="time-side-to" aria-pressed="false"><span>تا ساعت</span><strong id="time-draft-to">۲۴:۰۰</strong></button></div>
+    <p id="time-editing-label" class="time-editing-label">تنظیم ساعت شروع</p>
+    <div class="clock-editor" dir="ltr"><div class="clock-unit"><button type="button" id="hour-plus" aria-label="یک ساعت بعد">+</button><label for="clock-hour">ساعت</label><input id="clock-hour" type="text" inputmode="numeric" maxlength="2" autocomplete="off" aria-describedby="clock-error"><button type="button" id="hour-minus" aria-label="یک ساعت قبل">−</button></div><span class="clock-colon" aria-hidden="true">:</span><div class="clock-unit"><button type="button" id="minute-plus" aria-label="پنج دقیقه بعد">+</button><label for="clock-minute">دقیقه</label><input id="clock-minute" type="text" inputmode="numeric" maxlength="2" autocomplete="off" aria-describedby="clock-error"><button type="button" id="minute-minus" aria-label="پنج دقیقه قبل">−</button></div></div>
+    <div class="minute-shortcuts" role="group" aria-label="دقیقه‌های رایج"><button type="button" id="minute-00">۰۰</button><button type="button" id="minute-15">۱۵</button><button type="button" id="minute-30">۳۰</button><button type="button" id="minute-45">۴۵</button></div>
+    <p id="clock-error" class="notice error" role="alert" hidden></p><p id="time-range-note" class="time-range-note" role="status">همهٔ ساعت‌های روز</p>
+    <button type="button" id="clear-time" class="text-button time-clear">حذف محدودیت ساعت</button>
+  </div>
+  <div class="dialog-actions"><button type="button" id="cancel-time" class="secondary">انصراف</button><button type="button" id="apply-time" class="primary">تأیید بازه</button></div>
 </dialog>
 <dialog id="people-delete-dialog" aria-labelledby="people-delete-title"><h2 id="people-delete-title">حذف</h2><p id="people-delete-name" class="route-strip"></p><p id="people-delete-help" class="small"></p><div class="dialog-actions"><button type="button" id="people-delete-cancel" class="secondary" data-people-control>نگه داشتن</button><button type="button" id="people-delete-confirm" class="primary danger-button" data-people-control>حذف</button></div></dialog>
 </body></html>

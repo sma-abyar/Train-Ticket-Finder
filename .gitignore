@@ -10,3 +10,4 @@ message-queue.lock
 *.db
 *.db-wal
 *.db-shm
+/dist/

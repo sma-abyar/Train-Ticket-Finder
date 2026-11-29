@@ -3,7 +3,7 @@
   function create(context){
     const doc=context.document||root.document,$=id=>doc.getElementById(id),fa=value=>String(value).replace(/\d/g,d=>'۰۱۲۳۴۵۶۷۸۹'[d]);
     const en=value=>String(value).replace(/[۰-۹٠-٩]/g,c=>String(c.charCodeAt(0)>1775?c.charCodeAt(0)-1776:c.charCodeAt(0)-1632));
-    const norm=value=>en(value).replace(/ي/g,'ی').replace(/ك/g,'ک').replace(/[\s‌]+/g,' ').trim().toLowerCase();
+    const norm=value=>en(value).normalize('NFC').replace(/[يى]/g,'ی').replace(/ك/g,'ک').replace(/[ـ\u064B-\u065F]/g,'').replace(/[\s‌]+/g,' ').trim().toLowerCase();
     const ages=['بزرگسال','کودک','نوزاد'],genders={1:'آقا',2:'خانم'};
     let data=null,tab='travelers',panel='root',busy=false,dirty=false,editing=null,parent=null,deleting=null,pending=null,retrySection='travelers';
     let travelers=new Map();
@@ -19,19 +19,27 @@
     function signal(){context.onChange?.();}
     function markDirty(){if(!dirty){dirty=true;signal();}}
     function setData(snapshot){data=snapshot;travelers=new Map(data.travelers.map(person=>[person.id,person]));}
-    function error(message=''){$('people-error').textContent=message;$('people-error').hidden=!message;$('people-retry').hidden=true;if(message)$('people-error').scrollIntoView({block:'nearest'});}
+    function error(message='',field=null){
+      $('people-error').textContent=message;$('people-error').hidden=!message;$('people-retry').hidden=true;
+      if(field){field.focus({preventScroll:true});field.scrollIntoView({block:'nearest'});}
+      else if(message)$('people-error').scrollIntoView({block:'nearest'});
+    }
     function lock(value){busy=value;context.setWorking?.(value);$('people-view').setAttribute('aria-busy',String(value));doc.querySelectorAll('[data-people-control]').forEach(control=>control.disabled=value);}
     function canLeave(){if(busy)return false;if(isDirty()&&!root.confirm('تغییرات مسافران ذخیره نشده است. بدون ذخیره خارج می‌شوی؟'))return false;dirty=false;parent=null;signal();return true;}
-    function show(next){panel=next;['root','person','list','contact'].forEach(name=>$(name==='contact'?'people-contact-panel':'people-'+name).hidden=name!==next);$('people-heading-actions').hidden=next!=='root';$('people-title').textContent=next==='person'?(editing?'ویرایش مسافر':'مسافر جدید'):next==='list'?(editing?'ویرایش لیست':'لیست جدید'):next==='contact'?'اطلاعات تماس رزرو':'مسافران';error();signal();root.TrainMotion?.sync(false);$('people-title').focus({preventScroll:true});root.scrollTo?.({top:0});}
+    function show(next){const changed=panel!==next;panel=next;['root','person','list','contact'].forEach(name=>$(name==='contact'?'people-contact-panel':'people-'+name).hidden=name!==next);$('people-heading-actions').hidden=next!=='root';$('people-title').textContent=next==='person'?(editing?'ویرایش مسافر':'مسافر جدید'):next==='list'?(editing?'ویرایش لیست':'لیست جدید'):next==='contact'?'اطلاعات تماس رزرو':'مسافران';error();signal();root.TrainMotion?.sync(false);if(changed){root.scrollTo?.({top:0});$('people-title').focus({preventScroll:true});}}
     function back(){
       if(busy)return true;
       if($('people-delete-dialog').open){$('people-delete-dialog').close();deleting=null;signal();return true;}
       if(panel==='root')return false;
       if(dirty&&!root.confirm('این تغییرات ذخیره نشده‌اند. بدون ذخیره برگردیم؟'))return true;
-      if(panel==='person'&&parent){const saved=parent;parent=null;editing=saved.editing;listIds=saved.ids;dirty=saved.dirty;show('list');$('list-name').value=saved.name;$('member-search').value=saved.search;renderMembers();$('list-add-person').focus();return true;}
+      if(panel==='person'&&parent){const saved=parent;parent=null;editing=saved.editing;listIds=saved.ids;dirty=saved.dirty;show('list');$('list-name').value=saved.name;$('member-search').value=saved.search;renderMembers();$('list-add-person').focus({preventScroll:true});return true;}
       dirty=false;editing=null;parent=null;show('root');renderRoot();return true;
     }
-    const getBackLabel=()=>panel==='root'?'بازگشت به سفرها':panel==='person'&&parent?'بازگشت به لیست':'بازگشت به مسافران';
+    function resume(){
+      if(panel==='root')return;
+      editing=null;pending=null;show('root');renderRoot();
+    }
+    const getBackLabel=()=>panel==='root'?null:panel==='person'&&parent?'بازگشت به لیست':'بازگشت به مسافران';
     function renderRoot(){
       if(!data)return;
       $('people-tabs-travelers').setAttribute('aria-pressed',String(tab==='travelers'));$('people-tabs-lists').setAttribute('aria-pressed',String(tab==='lists'));
@@ -127,16 +135,16 @@
     async function savePerson(event){
       event.preventDefault();if(busy)return;
       const person={first_name:$('person-first-name').value.trim(),last_name:$('person-last-name').value.trim(),national_code:en($('person-national-code').value).replace(/\s/g,''),passenger_type:Number(chosen('person-age')),gender:Number(chosen('person-gender')),wheelchair:$('person-wheelchair').checked};
-      if(!person.first_name||!person.last_name){error('نام و نام خانوادگی مسافر را وارد کن.');$(person.first_name?'person-last-name':'person-first-name').focus();return;}
-      if(!/^\d{10}$/.test(person.national_code)){error('کد ملی را با ۱۰ رقم وارد کن.');$('person-national-code').focus();return;}
-      if(![1,2].includes(person.gender)){error('جنسیت مسافر را انتخاب کن.');doc.querySelectorAll('[name=person-gender]')[0].focus();return;}
+      if(!person.first_name||!person.last_name){error('نام و نام خانوادگی مسافر را وارد کن.',$(person.first_name?'person-last-name':'person-first-name'));return;}
+      if(!/^\d{10}$/.test(person.national_code)){error('کد ملی را با ۱۰ رقم وارد کن.',$('person-national-code'));return;}
+      if(![1,2].includes(person.gender)){error('جنسیت مسافر را انتخاب کن.',doc.querySelectorAll('[name=person-gender]')[0]);return;}
       await mutate('people_save_traveler',{id:editing?.id??null,version:editing?.version??null,traveler:person},result=>{
         if(parent){const saved=parent;parent=null;editing=saved.editing;listIds=new Set([...saved.ids].filter(id=>travelers.has(id)));listIds.add(result.id);dirty=true;show('list');$('list-name').value=saved.name;$('member-search').value='';renderMembers();return 'مسافر ذخیره و انتخاب شد؛ برای ثبت عضویت، لیست را هم ذخیره کن.';}
         else{tab='travelers';editing=null;$('people-search').value='';show('root');renderRoot();}
       });
     }
-    async function saveList(event){event.preventDefault();if(busy)return;if(!$('list-name').value.trim()){error('برای لیست یک نام انتخاب کن.');$('list-name').focus();return;}
-      if(!listIds.size){error('برای رزرو گروهی، دست‌کم یک مسافر به لیست اضافه کن.');$('list-add-person').focus();return;}
+    async function saveList(event){event.preventDefault();if(busy)return;if(!$('list-name').value.trim()){error('برای لیست یک نام انتخاب کن.',$('list-name'));return;}
+      if(!listIds.size){error('برای رزرو گروهی، دست‌کم یک مسافر به لیست اضافه کن.',$('list-add-person'));return;}
       await mutate('people_save_list',{id:editing?.id??null,version:editing?.version??null,name:$('list-name').value.trim(),member_ids:[...listIds].sort((a,b)=>a-b)},()=>{tab='lists';editing=null;$('people-search').value='';show('root');renderRoot();});}
     async function sendBooking(list,button){
       if(busy)return;
@@ -161,12 +169,13 @@
     $('people-tabs-travelers').onclick=()=>switchTab('travelers');$('people-tabs-lists').onclick=()=>switchTab('lists');
     $('people-add').onclick=()=>tab==='travelers'?openPerson():openList();$('people-search').oninput=renderRoot;$('people-contact').onclick=openContact;$('member-search').oninput=renderMembers;$('list-add-person').onclick=()=>openPerson(null,true);
     $('person-form').addEventListener('submit',savePerson);$('people-list-form').addEventListener('submit',saveList);$('people-contact-form').addEventListener('submit',saveContact);
+    $('member-search').addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing)event.preventDefault();});
     ['person-form','people-list-form','people-contact-form'].forEach(id=>$(id).addEventListener('input',event=>{if(event?.target!==$('member-search'))markDirty();}));
     ['person-cancel','list-cancel','contact-cancel'].forEach(id=>$(id).onclick=back);
     $('people-refresh').onclick=()=>load(tab);$('people-retry').onclick=()=>{if(canLeave())return load(retrySection);};
     $('people-delete-cancel').onclick=()=>{if(!busy){$('people-delete-dialog').close();deleting=null;signal();}};$('people-delete-confirm').onclick=confirmDelete;
     $('people-delete-dialog').addEventListener('cancel',event=>{if(busy)event.preventDefault();else deleting=null;});
-    return {open:load,back,canLeave,isDirty,getBackLabel};
+    return {open:load,back,canLeave,isDirty,getBackLabel,resume};
   }
   if(typeof module!=='undefined'&&module.exports)module.exports={create};else root.TrainPeople={create};
 })(typeof window==='undefined'?globalThis:window);

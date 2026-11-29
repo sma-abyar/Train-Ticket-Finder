@@ -4,8 +4,8 @@ const C=require('../miniapp-calendar.js');
 class Element{
   constructor(value=''){this.value=value;this.children=[];this.dataset={};this.hidden=false;this.disabled=false;this.checked=false;this.events={};this.attributes={};this.textContent='';this.classList={toggle(){}};}
   append(...children){this.children.push(...children);}replaceChildren(...children){this.children=children;}
-  setAttribute(k,v){this.attributes[k]=v;}removeAttribute(k){delete this.attributes[k];}
-  addEventListener(k,v){this.events[k]=v;}focus(){this.focused=true;}scrollIntoView(){}showModal(){this.open=true;}close(){this.open=false;this.events.close?.();}
+  setAttribute(k,v){this.attributes[k]=v;}getAttribute(k){return this.attributes[k];}removeAttribute(k){delete this.attributes[k];}
+  addEventListener(k,v){this.events[k]=v;}focus(options){this.focused=true;this.focusOptions=options;}scrollIntoView(){}showModal(){this.open=true;}close(){this.open=false;this.events.close?.();}
   set innerHTML(_){throw new Error('Unsafe HTML rendering');}
 }
 function findTree(node,predicate){if(predicate(node))return node;for(const child of node.children){const result=findTree(child,predicate);if(result)return result;}return null;}
@@ -68,14 +68,14 @@ function choose(ui,target,name){ui.els[target].onclick();ui.els['city-list'].chi
   let releaseBoot;const bootstrapGate=new Promise(resolve=>{releaseBoot=resolve;}),starting=await fixture(true,{bootstrapGate});
   assert.equal(starting.els.loading.hidden,false);assert.equal(starting.els.main.hidden,true);assert.equal(starting.els['bottom-navigation'].hidden,true,'Startup cannot expose unready navigation');releaseBoot();await flush();assert.equal(starting.els.loading.hidden,true);assert.equal(starting.els.main.hidden,false);assert.equal(starting.els['bottom-navigation'].hidden,false);
   const failedBoot=await fixture(true,{failBootstrap:true});assert.equal(failedBoot.els.loading.hidden,true);assert.equal(failedBoot.els['retry-start'].hidden,false);await failedBoot.els['retry-start'].onclick();assert.equal(failedBoot.els.main.hidden,false);assert.equal(failedBoot.els['retry-start'].hidden,true);
-  const ui=await fixture();assert.equal(ui.calls.length,1);assert.equal(ui.els['previous-month'].disabled,true);
-  assert.equal(ui.els.back.hidden,false);assert.match(ui.els['page-back-label'].textContent,/سفرها/);assert.equal(ui.backButton.isVisible,true);assert.equal(ui.backButton.registrations,1);
+  const ui=await fixture();assert.equal(ui.calls.length,1);assert.equal(ui.els['previous-month'].getAttribute('aria-disabled'),'true');
+  assert.equal(ui.els.back,undefined,'The trip form has a single visible Back control');assert.equal(ui.els['page-navigation'].hidden,false);assert.match(ui.els['page-back-label'].textContent,/سفرها/);assert.equal(ui.backButton.isVisible,true);assert.equal(ui.backButton.registrations,1);
   ui.nav.find(b=>b.dataset.nav==='alerts').onclick();assert.equal(ui.nav.find(b=>b.dataset.nav==='alerts').attributes['aria-current'],'page','Choosing the alerts section must keep its navigation item active while choosing a trip');assert.equal(ui.calls.length,1);ui.nav.find(b=>b.dataset.nav==='create').onclick();
   await submit(ui);assert.match(ui.els['form-error'].textContent,/مبدأ/);
   choose(ui,'origin','تهران');choose(ui,'destination','مشهد');ui.els['quick-dates'].children[1].onclick();
   await submit(ui);assert.equal(ui.els['step-2'].hidden,false);ui.els.plus.onclick();ui.els.partial.checked=true;
   await submit(ui);assert.equal(ui.els['step-3'].hidden,false);assert.ok(ui.els['review-details'].children.some(e=>e.textContent==='۲ نفر'));
-  ui.els.back.onclick();assert.equal(ui.els.count.textContent,'۲');assert.equal(ui.els.partial.checked,true);await submit(ui);
+  ui.els['page-back'].onclick();assert.equal(ui.els.count.textContent,'۲');assert.equal(ui.els.partial.checked,true);await submit(ui);
   // Retry an ambiguous failure uses exactly the same request ID and payload.
   ui.fail();await submit(ui);const failed=ui.calls.at(-1);assert.equal(failed.action,'create_trip');assert.equal(ui.els['step-3'].hidden,false);
   await submit(ui);const retry=ui.calls.filter(c=>c.action==='create_trip').at(-1);assert.equal(retry.request_id,failed.request_id);assert.deepEqual(retry.trip,failed.trip);assert.equal(ui.els['success-view'].hidden,false);
@@ -122,7 +122,17 @@ function choose(ui,target,name){ui.els[target].onclick();ui.els['city-list'].chi
   const diagnostics=await fixture();await diagnostics.els['trip-list'].children[0].children[2].onclick();await diagnostics.els['notification-diagnostics'].onclick();
   assert.equal(diagnostics.calls.at(-1).action,'diagnostics');assert.equal(diagnostics.els['notification-report'].hidden,false);assert.match(diagnostics.els['notification-report'].value,/هنوز اجرای کرون ثبت نشده/);assert.equal(diagnostics.els['notification-diagnostics'].disabled,false);
   assert.equal(diagnostics.els['close-diagnostics'].hidden,false);diagnostics.back();assert.equal(diagnostics.els['notification-report'].hidden,true);assert.equal(diagnostics.els['alerts-view'].hidden,false,'Native back closes the report before leaving train settings');diagnostics.back();assert.equal(diagnostics.els['trips-view'].hidden,false);assert.equal(diagnostics.backButton.isVisible,false);
-  const rapid=await fixture();await rapid.els['trip-list'].children[0].children[2].onclick();const releaseSwitch=rapid.holdSwitch();const toggling=toggle(rapid,'188',false);await flush();await toggle(rapid,'189',false);
+  const fromAlerts=await fixture(),alertsTab=fromAlerts.nav.find(b=>b.dataset.nav==='alerts'),createTab=fromAlerts.nav.find(b=>b.dataset.nav==='create');
+  alertsTab.onclick();await fromAlerts.els['trip-list'].children[0].children[2].onclick();
+  createTab.onclick();assert.match(fromAlerts.els['page-back-label'].textContent,/هشدار قطارها/);
+  fromAlerts.els['page-back'].onclick();assert.equal(fromAlerts.els['alerts-view'].hidden,false,'New Trip returns to the alert panel it opened from');
+  await fromAlerts.els['notification-diagnostics'].onclick();
+  fromAlerts.els['alerts-back'].onclick();assert.equal(fromAlerts.els['notification-report'].hidden,true,'Visible Back also closes the report first');
+  fromAlerts.els['alerts-back'].onclick();assert.equal(alertsTab.getAttribute('aria-current'),'page');
+  assert.equal(fromAlerts.els['trips-view'].hidden,false);assert.equal(fromAlerts.backButton.isVisible,true);
+  fromAlerts.back();assert.equal(fromAlerts.nav.find(b=>b.dataset.nav==='trips').getAttribute('aria-current'),'page');
+  const rapid=await fixture();await rapid.els['trip-list'].children[0].children[2].onclick();const releaseSwitch=rapid.holdSwitch();const activeRow=trainInput(rapid,'188');const toggling=toggle(rapid,'188',false);await flush();await toggle(rapid,'189',false);
+  assert.equal(trainInput(rapid,'188'),activeRow,'Saving a switch keeps its row and neighboring controls in place');
   assert.equal(rapid.els.main.inert,false,'The content and live status stay accessible during switch persistence');assert.equal(trainInput(rapid,'189').disabled,true);
   assert.equal(rapid.calls.filter(c=>c.action==='set_train').length,1);assert.equal(trainInput(rapid,'189').checked,true,'Busy switches cannot visually claim a second unsaved change');releaseSwitch();await toggling;assert.equal(trainInput(rapid,'188').checked,false);assert.equal(trainInput(rapid,'189').checked,true);
   const double=await fixture();choose(double,'origin','تهران');choose(double,'destination','مشهد');double.els['quick-dates'].children[1].onclick();await submit(double);await submit(double);
@@ -140,16 +150,58 @@ function choose(ui,target,name){ui.els[target].onclick();ui.els['city-list'].chi
   removeButton().onclick();const deleting=removal.els['confirm-delete'].onclick();await removal.els['confirm-delete'].onclick();await deleting;
   assert.equal(removal.calls.filter(c=>c.action==='delete_trip').length,2,'One failed attempt and one confirmed success; double clicks do not resend');assert.match(removal.els['trip-list'].children[0].textContent,/هنوز سفری/);
   const navigation=await fixture();navigation.els.origin.onclick();navigation.back();assert.equal(navigation.els['city-dialog'].open,false);assert.equal(navigation.els.origin.focused,true);assert.equal(navigation.els['create-view'].hidden,false,'Back closes the city sheet without leaving the form');
-  navigation.els.origin.onclick();navigation.els['city-back'].onclick();assert.equal(navigation.els['city-dialog'].open,false);
+  navigation.els.origin.onclick();navigation.els['close-city'].onclick();assert.equal(navigation.els['city-dialog'].open,false);
   choose(navigation,'origin','تهران');choose(navigation,'destination','مشهد');navigation.els['quick-dates'].children[1].onclick();const chosenDate=navigation.els['selected-date'].textContent;
   navigation.els['open-calendar'].onclick();navigation.els['calendar-back'].onclick();assert.equal(navigation.els['date-dialog'].open,false);assert.equal(navigation.els['selected-date'].textContent,chosenDate);
+  const picker=await fixture(),day=value=>picker.els['calendar-days'].children.find(e=>e.dataset.date===value);
+  picker.els['open-calendar'].onclick();
+  assert.equal(picker.els['apply-date'].disabled,true);
+  assert.equal(picker.els['calendar-days'].children.length,42);
+  const friday=day('1405-08-22');friday.onclick();
+  assert.equal(day('1405-08-22'),friday,'Selecting a day preserves the focused control');
+  assert.equal(friday.getAttribute('aria-pressed'),'true');
+  assert.match(picker.els['date-caption'].textContent,/جمعه، ۲۲ آبان/);
+  assert.equal(picker.els['date-dialog'].open,true);
+  assert.equal(picker.els['selected-date'].textContent,'انتخاب از تقویم شمسی');
+  picker.els['next-month'].onclick();
+  assert.equal(picker.els['calendar-days'].children.length,42);
+  assert.match(picker.els['month-title'].textContent,/آذر/);
+  day('1405-09-03').onclick();picker.back();picker.els['open-calendar'].onclick();
+  assert.match(picker.els['month-title'].textContent,/آبان/);
+  assert.equal(picker.els['apply-date'].disabled,true,'Back discards unconfirmed changes');
+  day('1405-08-22').onclick();picker.els['apply-date'].onclick();
+  assert.equal(picker.els['date-dialog'].open,false);
+  assert.match(picker.els['selected-date'].textContent,/جمعه، ۲۲ آبان/);
+  picker.els['open-calendar'].onclick();
+  assert.equal(day('1405-08-22').getAttribute('aria-pressed'),'true');
+  picker.els['calendar-back'].onclick();
+  choose(picker,'origin','تهران');
+  picker.els.origin.onclick();
+  assert.equal(picker.els['city-search'].focused,undefined,'Opening the city picker does not open the keyboard');
+  assert.equal(picker.els['city-list'].children[0].getAttribute('aria-pressed'),'true');
+  picker.els['close-city'].onclick();
+  assert.equal(picker.els.origin.focusOptions.preventScroll,true);
+  picker.els.destination.onclick();
+  assert.equal(picker.els['city-list'].children.find(e=>e.textContent==='تهران').disabled,true);
+  picker.els['city-search'].value='مَ شْ هَد';picker.els['city-search'].oninput();
+  assert.equal(picker.els['city-list'].children[0].textContent,'مشهد');
+  picker.els['city-search'].value='هیچ';picker.els['city-search'].oninput();
+  assert.equal(picker.els['city-empty'].hidden,false);
+  picker.els['clear-city-search'].onclick();
+  assert.equal(picker.els['city-search'].value,'');
+  assert.equal(picker.els['city-empty'].hidden,true);
   navigation.els['open-calendar'].onclick();navigation.back();assert.equal(navigation.els['date-dialog'].open,false);assert.equal(navigation.els['open-calendar'].focused,true);
   await submit(navigation);navigation.els.plus.onclick();navigation.els.partial.checked=true;navigation.els['time-from'].value='09:00';navigation.els['max-price'].value='۵۰۰';navigation.els['step-2'].events.input();
   navigation.back();assert.equal(navigation.els['step-1'].hidden,false,'Native back moves one registration step');navigation.els['page-back'].onclick();assert.equal(navigation.els['trips-view'].hidden,false);assert.equal(navigation.backButton.isVisible,false);
   navigation.els['new-trip'].onclick();await submit(navigation);assert.equal(navigation.els.count.textContent,'۲');assert.equal(navigation.els.partial.checked,true);assert.equal(navigation.els['time-from'].value,'09:00');assert.equal(navigation.els['time-to'].value,'');assert.equal(navigation.els['max-price'].value,'۵۰۰','Even an unfinished filter survives returning to the menu and reopening the draft');
-  navigation.els['time-to'].value='18:00';await submit(navigation);assert.equal(navigation.els['step-3'].hidden,false);navigation.els['page-back'].onclick();assert.equal(navigation.els['step-2'].hidden,false);navigation.els.back.onclick();navigation.els.back.onclick();
-  navigation.els['trip-list'].children[0].children[3].children[0].onclick();assert.equal(navigation.els.back.hidden,false);assert.match(navigation.els.back.textContent,/سفرها/);navigation.els['step-2'].events.input();navigation.confirm(false);navigation.back();assert.equal(navigation.els['create-view'].hidden,false,'Unsaved preference edits cannot disappear on back without confirmation');navigation.confirm(true);navigation.back();assert.equal(navigation.els['trips-view'].hidden,false);assert.equal(navigation.calls.filter(c=>c.action==='update_preferences').length,0);
-  navigation.els['new-trip'].onclick();await submit(navigation);assert.equal(navigation.els.count.textContent,'۲','Editing an existing trip cannot overwrite the separate new-trip draft');navigation.els.back.onclick();navigation.els.back.onclick();
+  navigation.els['time-to'].value='18:00';await submit(navigation);assert.equal(navigation.els['step-3'].hidden,false);
+  navigation.els['edit-route'].onclick();assert.equal(navigation.els['step-1'].hidden,false);assert.match(navigation.els['page-back-label'].textContent,/مرور سفر/);
+  navigation.els['page-back'].onclick();assert.equal(navigation.els['step-3'].hidden,false,'Back from route editing returns to review');
+  navigation.els['edit-route'].onclick();navigation.els.swap.onclick();await submit(navigation);
+  assert.equal(navigation.els['step-3'].hidden,false);assert.equal(navigation.els['review-route'].textContent,'مشهد به تهران');
+  navigation.els['page-back'].onclick();assert.equal(navigation.els['step-2'].hidden,false);navigation.els['page-back'].onclick();navigation.els['page-back'].onclick();
+  navigation.els['trip-list'].children[0].children[3].children[0].onclick();assert.equal(navigation.els['page-navigation'].hidden,false);assert.match(navigation.els['page-back-label'].textContent,/سفرها/);navigation.els['step-2'].events.input();navigation.confirm(false);navigation.back();assert.equal(navigation.els['create-view'].hidden,false,'Unsaved preference edits cannot disappear on back without confirmation');navigation.confirm(true);navigation.back();assert.equal(navigation.els['trips-view'].hidden,false);assert.equal(navigation.calls.filter(c=>c.action==='update_preferences').length,0);
+  navigation.els['new-trip'].onclick();await submit(navigation);assert.equal(navigation.els.count.textContent,'۲','Editing an existing trip cannot overwrite the separate new-trip draft');navigation.els['page-back'].onclick();navigation.els['page-back'].onclick();
   navigation.els['trip-list'].children[0].children[3].children[1].onclick();assert.equal(navigation.backButton.isVisible,true);navigation.back();assert.equal(navigation.els['delete-dialog'].open,false);assert.equal(navigation.backButton.isVisible,false);assert.equal(navigation.calls.filter(c=>c.action==='delete_trip').length,0);
   const deepLink=await fixture(true,{search:'?trip_id=1&view=alerts'});assert.equal(deepLink.els['alerts-view'].hidden,false);deepLink.back();assert.equal(deepLink.els['trips-view'].hidden,false,'Direct links return to the local trip list');
   const fallback=await fixture(true,{noNativeBack:true});fallback.els['page-back'].onclick();assert.equal(fallback.els['trips-view'].hidden,false,'Visible navigation works without the Telegram BackButton API');
