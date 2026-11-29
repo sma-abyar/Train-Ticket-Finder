@@ -35,6 +35,12 @@ function ensureTrainFollowTables(SQLite3 $db): void
         'CREATE TABLE IF NOT EXISTS train_initial_searches (
             search_key TEXT PRIMARY KEY, claim_token TEXT, claimed_at INTEGER, updated_at INTEGER NOT NULL, failed_at INTEGER
         )',
+        'CREATE TABLE IF NOT EXISTS train_alert_inventory (
+            trip_id INTEGER NOT NULL, train_key TEXT NOT NULL, seats INTEGER NOT NULL,
+            label TEXT NOT NULL, reported_seats INTEGER, PRIMARY KEY(trip_id,train_key)
+        )',
+        'CREATE TRIGGER IF NOT EXISTS delete_train_alert_inventory AFTER DELETE ON train_follow_delivery
+            BEGIN DELETE FROM train_alert_inventory WHERE trip_id=OLD.trip_id AND train_key=OLD.train_key; END',
         'CREATE TRIGGER IF NOT EXISTS delete_train_follow_delivery AFTER DELETE ON user_trips
             BEGIN DELETE FROM train_follow_delivery WHERE trip_id = OLD.id; END',
     ] as $sql) {
@@ -128,7 +134,7 @@ function trainSearchTickets($data): ?array
     }
     $tickets = $data['data']['data']['departure'];
     foreach ($tickets as $ticket) {
-        if (!is_array($ticket)) {
+        if (!is_array($ticket) || (!isset($ticket['id']) && !isset($ticket['train_number']) && !isset($ticket['train_number_en']))) {
             return null;
         }
     }
@@ -360,7 +366,7 @@ function tripFollowRevisionCurrent(SQLite3 $db, array $trip): bool
     return $row && (int) $row['follow_revision'] === (int) ($trip['follow_revision'] ?? 0);
 }
 
-/** All enabled modes notify on opening / sufficient-capacity transitions, not steady polls. */
+/** Queue the latest observed availability for each followed service. */
 final class TrainFollowAlerts
 {
     private SQLite3 $db;
@@ -373,12 +379,20 @@ final class TrainFollowAlerts
     public function observe(array $trip, array $tickets): void
     {
         $stages = [];
+        $capacities = [];
+        $labels = [];
         foreach ($tickets as $ticket) {
             $key = trainFollowKey($ticket);
             if (!tripFollowsTrainKey($key, $trip)) { continue; }
             $stage = ticketMatchesCapacity($ticket, $trip) && ticketMatchesLocalFilters($ticket, $trip)
                 ? (ticketAvailableSeats($ticket) >= (int) $trip['count'] ? 2 : 1) : 0;
-            $stages[$key] = max($stages[$key] ?? 0, $stage);
+            $seats = $stage ? ticketAvailableSeats($ticket) : 0;
+            if ($seats >= ($capacities[$key] ?? 0)) {
+                $stages[$key] = $stage;
+                $capacities[$key] = $seats;
+                $labels[$key] = trim(implode(' ', [$ticket['train_number'] ?? $ticket['train_number_en'] ?? '',
+                    $ticket['wagon_name'] ?? '', $ticket['time'] ?? '']));
+            }
         }
         if (!$this->db->exec('BEGIN IMMEDIATE')) {
             throw new RuntimeException($this->db->lastErrorMsg());
@@ -387,7 +401,9 @@ final class TrainFollowAlerts
             $current = followSql($this->db, 'SELECT follow_revision, follow_mode FROM user_trips WHERE id=:id', [':id'=>(int) $trip['id']])->fetchArray(SQLITE3_ASSOC);
             if ($current && in_array($current['follow_mode'], ['all','except','selected'], true) && (int) $current['follow_revision'] === (int) $trip['follow_revision']) {
                 $history = [];
-                $rows = followSql($this->db, 'SELECT train_key,stage,pending FROM train_follow_delivery WHERE trip_id=:id', [':id'=>(int)$trip['id']]);
+                $rows = followSql($this->db, 'SELECT d.train_key,d.stage,d.pending,i.seats,i.label,i.reported_seats
+                    FROM train_follow_delivery d LEFT JOIN train_alert_inventory i USING(trip_id,train_key)
+                    WHERE d.trip_id=:id', [':id'=>(int)$trip['id']]);
                 while ($row = $rows->fetchArray(SQLITE3_ASSOC)) { $history[$row['train_key']] = $row; }
                 $rows->finalize();
                 $keys = array_unique(array_merge(array_keys($stages), array_keys($history), array_column(tripFollowedTrains($trip), 'key')));
@@ -395,13 +411,24 @@ final class TrainFollowAlerts
                     $old = $history[$key] ?? null;
                     $before = (int) ($old['stage'] ?? 0);
                     $stage = $stages[$key] ?? 0;
-                    $pending = $stage === 0 ? 0 : ($stage > $before ? 1 : (int)($old['pending'] ?? 0));
-                    // A steady poll needs no write and must preserve any active lease.
-                    if ($old && $before === $stage && (int)$old['pending'] === $pending) { continue; }
+                    $seats = $capacities[$key] ?? 0;
+                    $label = $labels[$key] ?? $old['label'] ?? '';
+                    $reported = $old['reported_seats'] ?? null;
+                    // An accepted pre-upgrade alert did not store its exact seat count.
+                    if ($old && $old['seats'] === null && $before > 0 && !$old['pending']) {
+                        $reported = $stage === $before ? $seats : -1;
+                    }
+                    $retrySame = ($old['pending'] ?? false) && ($old['seats'] ?? null) === $seats;
+                    $pending = $stage > 0
+                        ? (int)($stage > $before || $reported !== $seats || $retrySame)
+                        : (int)($reported !== null && $reported !== 0);
+                    if ($old && $before === $stage && $old['seats'] === $seats && (int)$old['pending'] === $pending) { continue; }
+                    followSql($this->db, 'INSERT INTO train_alert_inventory VALUES(:id,:key,:seats,:label,:reported)
+                        ON CONFLICT(trip_id,train_key) DO UPDATE SET seats=excluded.seats,label=excluded.label',
+                        [':id'=>(int)$trip['id'], ':key'=>$key, ':seats'=>$seats, ':label'=>$label, ':reported'=>$reported]);
                     followSql($this->db, 'INSERT INTO train_follow_delivery (trip_id, train_key, stage, pending) VALUES (:id,:key,:stage,:pending)
                         ON CONFLICT(trip_id,train_key) DO UPDATE SET stage=excluded.stage, pending=excluded.pending,
-                        claim_token=CASE WHEN stage=excluded.stage THEN claim_token ELSE NULL END,
-                        claimed_at=CASE WHEN stage=excluded.stage THEN claimed_at ELSE NULL END',
+                        claim_token=NULL, claimed_at=NULL',
                         [':id'=>(int) $trip['id'], ':key'=>$key, ':stage'=>$stage, ':pending'=>$pending]);
                 }
             }
@@ -414,21 +441,32 @@ final class TrainFollowAlerts
         }
     }
 
-    public function claim(array $trip, string $key): ?string
+    public function claim(array $trip, string $key, bool $closure = false): ?string
     {
         $token = bin2hex(random_bytes(16));
         followSql($this->db, 'UPDATE train_follow_delivery SET claim_token=:token, claimed_at=:now
-            WHERE trip_id=:id AND train_key=:key AND pending=1 AND stage>0 AND (claimed_at IS NULL OR claimed_at<:retry)
+            WHERE trip_id=:id AND train_key=:key AND pending=1 AND (stage=0)=:closure AND (claimed_at IS NULL OR claimed_at<:retry)
             AND EXISTS (SELECT 1 FROM user_trips WHERE id=:id AND follow_mode IN(\'all\',\'except\',\'selected\') AND follow_revision=:revision)', [
-            ':token'=>$token, ':now'=>time(), ':retry'=>time()-300, ':id'=>(int) $trip['id'], ':key'=>$key, ':revision'=>(int) $trip['follow_revision'],
+            ':token'=>$token, ':now'=>time(), ':retry'=>time()-300, ':id'=>(int) $trip['id'], ':key'=>$key, ':revision'=>(int) $trip['follow_revision'], ':closure'=>(int)$closure,
         ]);
         return $this->db->changes() === 1 ? $token : null;
     }
 
     public function complete(int $tripId, string $key, string $token, bool $sent): void
     {
-        followSql($this->db, 'UPDATE train_follow_delivery SET pending=:pending, claim_token=NULL, claimed_at=NULL
-            WHERE trip_id=:id AND train_key=:key AND claim_token=:token',
-            [':pending'=>$sent ? 0 : 1, ':id'=>$tripId, ':key'=>$key, ':token'=>$token]);
+        if (!$this->db->exec('BEGIN IMMEDIATE')) { throw new RuntimeException($this->db->lastErrorMsg()); }
+        try {
+            followSql($this->db, 'UPDATE train_follow_delivery SET pending=:pending, claim_token=NULL, claimed_at=NULL
+                WHERE trip_id=:id AND train_key=:key AND claim_token=:token',
+                [':pending'=>$sent ? 0 : 1, ':id'=>$tripId, ':key'=>$key, ':token'=>$token]);
+            if ($sent && $this->db->changes() === 1) {
+                followSql($this->db, 'UPDATE train_alert_inventory SET reported_seats=seats WHERE trip_id=:id AND train_key=:key',
+                    [':id'=>$tripId, ':key'=>$key]);
+            }
+            if (!$this->db->exec('COMMIT')) { throw new RuntimeException($this->db->lastErrorMsg()); }
+        } catch (Throwable $error) {
+            $this->db->exec('ROLLBACK');
+            throw $error;
+        }
     }
 }

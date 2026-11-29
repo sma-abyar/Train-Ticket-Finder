@@ -217,7 +217,10 @@ PHP);
     runPhp(array_merge($php, [$temp . '/check_tickets.php']), $temp);
     $newRequests = array_slice($readRequests(), count($requests));
     $newMessages = array_values(array_filter($newRequests, static fn($request) => $request['path'] === '/botTEST/sendMessage'));
-    verify(array_column(array_column($newMessages, 'payload'), 'chat_id') === ['101', '303'], 'No-ticket alerts must respect each trip notification flags');
+    $missing = array_filter($newMessages, static fn($message)=>str_contains($message['payload']['text'], 'در آخرین فهرست فروشنده دیده نشد'));
+    verify(array_values(array_column(array_column($missing, 'payload'), 'chat_id')) === ['101','202','303'], 'Each previously announced service disappearing sends a specific notice');
+    $generic = array_diff_key($newMessages, $missing);
+    verify(array_column(array_column($generic, 'payload'), 'chat_id') === ['101', '303'], 'No-ticket alerts must respect each trip notification flags');
     $requests = $readRequests();
     runPhp(array_merge($php, [$temp . '/check_tickets.php']), $temp);
     $newRequests = array_slice($readRequests(), count($requests));
@@ -445,7 +448,10 @@ PHP);
     verify(count($newMessages($before)) === 0, 'An outage must not re-arm a steady available service');
     $response['data']['data']['departure'][0]['counting_en'] = 0;
     file_put_contents($temp . '/override-search.json', json_encode($response));
+    $before = count($readRequests());
     runPhp(array_merge($php, [$temp . '/check_tickets.php']), $temp);
+    $closures = $newMessages($before);
+    verify(count($closures) === 1 && str_contains($closures[0]['payload']['text'], 'صفر رسید'), 'Observed zero capacity sends a train-specific closure');
     $response['data']['data']['departure'][0]['counting_en'] = 2;
     file_put_contents($temp . '/override-search.json', json_encode($response));
     $before = count($readRequests());
@@ -874,6 +880,26 @@ PHP);
     $db=new SQLite3($temp.'/users.db');$db->exec('DELETE FROM user_trips WHERE id='.$hintTripId);
     verify((int)$db->querySingle('SELECT COUNT(*) FROM ticket_trip_hints WHERE trip_id='.$hintTripId)===0,'Deleting a trip also deletes its help delivery state');$db->close();
     // Exercise the signed address-book API against the real legacy relational DB.
+    file_put_contents($temp.'/pause-during-search.php', <<<'PHP'
+<?php
+define('TRAIN_TICKET_BOT_LIBRARY_ONLY', true);
+require __DIR__.'/bot.php';
+$db = initDatabase();
+$db->exec("INSERT INTO users(chat_id,approved) VALUES ('979',1)");
+$id = saveUserTrip('979', ['route'=>'tehran-mashhad','date'=>'1490-01-01','return_date'=>'',
+    'count'=>1,'type'=>0,'coupe'=>0,'filter'=>0]);
+$batch = new TicketSearchBatch(static function () use ($db, $id) {
+    followSql($db, "UPDATE user_trips SET follow_mode='none', follow_revision=follow_revision+1 WHERE id=:id", [':id'=>$id]);
+    return ['data'=>['status'=>'success','data'=>['departure'=>[]]]];
+});
+fetchTickets(ownedFollowTrip($db, $id, '979'), $batch);
+if (ownedFollowTrip($db, $id, '979')['follow_mode'] !== 'none') {
+    throw new RuntimeException('Expected the trip to pause during the search');
+}
+PHP);
+    $before = count($readRequests());
+    runPhp(array_merge($php, [$temp.'/pause-during-search.php']), $temp);
+    verify(!$newMessages($before), 'A pause during a search must suppress the empty-result notice');
     $db=new SQLite3($temp.'/users.db');$db->exec("INSERT INTO users(chat_id,approved)VALUES('909',1),('910',1)");$db->close();
     $peopleCall=static fn(string $action,array $payload=[])=>$app(['init_data'=>$authFor(909),'action'=>$action]+$payload);
     verify($app(['init_data'=>'fake','action'=>'people_load'])[0]===401,'Identity records require signed Telegram authentication');

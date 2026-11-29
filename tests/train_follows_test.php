@@ -82,6 +82,7 @@ $tests['malformed successes are distinguished from a valid empty train list'] = 
     expect(trainSearchTickets(['data'=>['status'=>'success']]), null);
     expect(trainSearchTickets(['data'=>['status'=>'success','data'=>['departure'=>['broken']]]]), null);
     expect(trainSearchTickets(null), null);
+    expect(trainSearchTickets(['data'=>['status'=>'success','data'=>['departure'=>[[]]]]]), null);
 };
 
 $tests['empty selection disables alerts and never silently enables all trains'] = static function () {
@@ -173,8 +174,19 @@ $tests['selected trains alert on availability transitions and not on steady poll
     expect($alerts->claim($trip, $key), null); // Concurrent delivery is already claimed.
     $alerts->complete((int) $trip['id'], $key, $token, true);
     $alerts->observe($trip, [followTicket(['counting_en'=>5, 'id'=>'new-inventory'])]);
-    expect($alerts->claim($trip, $key), null);
+    $token = $alerts->claim($trip, $key);
+    expect(is_string($token), true);
+    $alerts->complete((int)$trip['id'], $key, $token, true);
     $alerts->observe($trip, []); // Full successful list no longer contains this service.
+    $token = $alerts->claim($trip, $key, true);
+    expect(is_string($token), true);
+    $alerts->complete((int)$trip['id'], $key, $token, false);
+    $alerts->observe($trip, []);
+    $token = $alerts->claim($trip, $key, true);
+    expect(is_string($token), true);
+    $alerts->complete((int)$trip['id'], $key, $token, true);
+    $alerts->observe($trip, []);
+    expect($alerts->claim($trip, $key, true), null);
     $alerts->observe($trip, [$available]);
     expect(is_string($alerts->claim($trip, $key)), true);
 };
@@ -184,10 +196,10 @@ $tests['partial availability and sufficient capacity are separate useful alert e
     $key = trainFollowKey(followTicket());
     $trip = saveTrainFollows($db, (int) $trip['id'], '101', 'selected', [$key], 0);
     $alerts = new TrainFollowAlerts($db);
-    foreach ([1, 2, 4, 5, 2, 4] as $index=>$count) {
+    foreach ([1, 2, 4, 5, 2, 2] as $index=>$count) {
         $alerts->observe($trip, [followTicket(['counting_en'=>$count])]);
         $token = $alerts->claim($trip, $key);
-        expect(is_string($token), in_array($index, [0,2,5], true), 'capacity ' . $count);
+        expect(is_string($token), $index !== 5, 'capacity ' . $count);
         if ($token !== null) $alerts->complete((int) $trip['id'], $key, $token, true);
     }
 };
@@ -247,7 +259,7 @@ $tests['trip deletion also removes its followed-alert delivery records'] = stati
     expect($db->querySingle('SELECT COUNT(*) FROM train_follow_delivery'), 0);
 };
 
-$tests['all and except modes notify only on opening or sufficient-capacity transitions']=static function(){
+$tests['all and except modes notify on capacity changes and reopening']=static function(){
     foreach(['all','except']as$mode){
         [$db,$trip]=followFixture(['count'=>4,'allow_partial_capacity'=>1]);
         $a=followTicket(['counting_en'=>4]);$b=followTicket(['train_number_en'=>189,'time'=>'15:00','counting_en'=>5]);
@@ -256,10 +268,11 @@ $tests['all and except modes notify only on opening or sufficient-capacity trans
         $alerts=new TrainFollowAlerts($db);$alerts->observe($trip,[$a,$b]);$claim=$alerts->claim($trip,$key);expect(is_string($claim),true);
         $alerts->complete((int)$trip['id'],$key,$claim,true);
         $writes=(int)$db->querySingle('SELECT total_changes()');
-        $alerts->observe($trip,[array_replace($a,['counting_en'=>6,'cost'=>3600000]),$b]);
+        $alerts->observe($trip,[array_replace($a,['cost'=>3600000]),$b]);
         expect((int)$db->querySingle('SELECT total_changes()'),$writes,'A steady inventory poll should not rewrite delivery state');
         expect($alerts->claim($trip,$key),null);
-        $alerts->observe($trip,[array_replace($a,['counting_en'=>2]),$b]);expect($alerts->claim($trip,$key),null);
+        $alerts->observe($trip,[array_replace($a,['counting_en'=>2]),$b]);$claim=$alerts->claim($trip,$key);expect(is_string($claim),true);
+        $alerts->complete((int)$trip['id'],$key,$claim,true);
         $alerts->observe($trip,[$a,$b]);$claim=$alerts->claim($trip,$key);expect(is_string($claim),true);
         $alerts->complete((int)$trip['id'],$key,$claim,true);
         $alerts->observe($trip,[]);$alerts->observe($trip,[$a]);expect(is_string($alerts->claim($trip,$key)),true,'A real reopening still deserves a new alert');

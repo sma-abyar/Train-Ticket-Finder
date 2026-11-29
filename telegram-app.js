@@ -351,7 +351,7 @@
     if (next.last_poll && Number(next.last_poll.inventory_ok) === 0) diagnostics.push('دریافت از فروشنده ناموفق بود؛ موجودی نمایش‌داده‌شده از حافظه است.');
     const lastSent = Math.max(0,...next.options.map(item => Number(item.last_sent_at) || 0));
     if (lastSent) diagnostics.push('آخرین پذیرش پیام توسط تلگرام: ' + new Date(lastSent * 1000).toLocaleString('fa-IR'));
-    diagnostics.push('هشدار با موجودشدن قطار یا رسیدن به ظرفیت کافی ارسال می‌شود؛ وضعیت ثابت در هیچ حالت هشدار تکرار نمی‌شود.');
+    diagnostics.push('موجودشدن قطار، تغییر ظرفیت مطابق شرایط سفر و پایان موجودی اعلام‌شده پیام دارد. ظرفیت ثابت دوباره اعلام نمی‌شود.');
     diagnostics.push('به‌روزرسانی فهرست فقط موجودی را دریافت می‌کند؛ ارسال پیام در بررسی خودکار انجام می‌شود.');
     $('catalog-time').textContent = diagnostics.join('\n');
     $('alert-controls').hidden = false;

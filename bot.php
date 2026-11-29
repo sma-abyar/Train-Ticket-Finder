@@ -463,6 +463,10 @@ function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $de
     if(!ticketTripSendAllowed($notificationDb,$userTrip)){return;}
     $batch = $batch ?? new TicketSearchBatch('requestTicketSearch');
     $data = $batch->get($userTrip);
+    // The trip may have been edited or paused while the provider was responding.
+    if (!ticketTripSendAllowed($notificationDb, $userTrip)) {
+        return;
+    }
     $customSelection = in_array(tripFollowMode($userTrip), ['selected', 'except'], true);
     $sentTicketCount = 0;
     $followAlerts = new TrainFollowAlerts($notificationDb);
@@ -471,7 +475,47 @@ function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $de
     $route_title = '';
     $departure = trainSearchTickets($data);
     if ($departure !== null) {
+        // A service may have several offers. Use its best matching offer both
+        // to track capacity and to build the message and its reservation link.
+        $offers = [];
+        $scores = [];
+        foreach ($departure as $offer) {
+            $key = trainFollowKey($offer);
+            $score = ticketMatchesLocalFilters($offer, $userTrip) ? ticketAvailableSeats($offer) : -1;
+            if (!isset($scores[$key]) || $score > $scores[$key]) {
+                $offers[$key] = $offer;
+                $scores[$key] = $score;
+            }
+        }
+        $departure = array_values($offers);
         $followAlerts->observe($userTrip, $departure);
+        $closed = followSql($notificationDb, 'SELECT train_key,label FROM train_follow_delivery JOIN train_alert_inventory USING(trip_id,train_key)
+            WHERE trip_id=:id AND stage=0 AND pending=1', [':id'=>(int)$userTrip['id']]);
+        $closures = [];
+        while ($row = $closed->fetchArray(SQLITE3_ASSOC)) { $closures[] = $row; }
+        $closed->finalize();
+        foreach ($closures as $row) {
+            $key = $row['train_key'];
+            if (!ticketTripSendAllowed($notificationDb, $userTrip)) { return; }
+            $claim = $followAlerts->claim($userTrip, $key, true);
+            if ($claim === null) { continue; }
+            $reason = isset($offers[$key]) ? 'در آخرین بررسی، بلیتی مطابق شرایط سفر شما ندارد.' : 'در آخرین فهرست فروشنده دیده نشد.';
+            if (isset($offers[$key]) && $scores[$key] === 0
+                && preg_match('/^0+$/D', trainEnglishDigits((string)($offers[$key]['counting_en'] ?? '')))) {
+                $reason = 'در آخرین بررسی، ظرفیت مطابق شرایط سفر شما به صفر رسید.';
+            } elseif (($scores[$key] ?? 0) > 0 && $scores[$key] < (int)$userTrip['count']) {
+                $reason = "در آخرین بررسی {$scores[$key]} صندلی باقی مانده بود. برای سفر شما {$userTrip['count']} صندلی لازم است.";
+            }
+            if ($row['label'] === '') {
+                $catalog = loadTrainCatalog($notificationDb, $userTrip);
+                $known = array_column($catalog['known_trains'] ?? [], null, 'key')[$key] ?? [];
+                $row['label'] = trim(implode(' ', [$known['number'] ?? '', $known['wagon'] ?? '', $known['time'] ?? '']));
+            }
+            $text = "قطار {$row['label']} — سفر {$userTrip['id']}، " . translateRoute($userTrip['route']) . "، {$userTrip['date']}\n$reason";
+            $sent = sendMessage($userTrip['chat_id'], $text, trainTripManagementKeyboard((int)$userTrip['id']), true, null,
+                ['kind'=>'availability_end','trip_id'=>(int)$userTrip['id'],'train_key'=>$key]);
+            $followAlerts->complete((int)$userTrip['id'], $key, $claim, $sent);
+        }
         if (!empty($departure)) {
             $attempts=[];$rows=followSql($notificationDb,"SELECT train_key,last_attempt_at FROM telegram_ticket_delivery WHERE trip_id=:id AND kind='ticket'",[':id'=>(int)$userTrip['id']]);
             while($row=$rows->fetchArray(SQLITE3_ASSOC)){$attempts[$row['train_key']]=(int)$row['last_attempt_at'];}
@@ -504,7 +548,7 @@ function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $de
                         . "💺 نوع بلیط: " . getTripType($userTrip['type']) . "\n"
                         . "🗓 تاریخ حرکت: {$ticket['jdate_fa']}\n"
                         . "⏰ زمان حرکت: {$ticket['time']}\n"
-                        . "📊 ظرفیت باقی‌مانده: {$ticket['counting']}\n"
+                        . "📊 ظرفیت در آخرین بررسی: " . ticketAvailableSeats($ticket) . "\n"
                         . "💰 قیمت: {$ticket['cost_title']} ریال\n";
                     if (ticketAvailableSeats($ticket) < (int) $userTrip['count']) {
                         $message .= "⚠️ ظرفیت کمتر از درخواست شماست: " . ticketAvailableSeats($ticket)
@@ -534,7 +578,8 @@ function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $de
                     }
                 }
             }
-            if (!$customSelection && !$found && ($userTrip['no_counting_notif'] == 0)) {
+            if (!$customSelection && !$found && ($userTrip['no_counting_notif'] == 0)
+                && ticketTripSendAllowed($notificationDb, $userTrip)) {
                 if (sendMessage($userTrip['chat_id'], "برای تاریخ {$userTrip['date']} در مسیر {$route_title}، بلیطی مطابق ظرفیت و فیلترهای سفرت پیدا نشد.\nجست‌وجو ادامه دارد؛ اگر گزینهٔ مناسبی موجود شد خبرت می‌کنیم. 😊", trainTripManagementKeyboard((int) $userTrip['id']),true,null)) {
                     updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['no_counting_notif'=>1]);
                 }
@@ -557,16 +602,7 @@ function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $de
             updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['bad_data_notif'=>1]);
         }
     } elseif ($userTrip['bad_data_notif'] == 0) {
-        // چاپ اطلاعات دریافتی از سرور
-        $debug_info = "Debug Info:\n" .
-            "Response: " . print_r(json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), true) . "\n" .
-            "Trip Info: " . print_r($userTrip, true);
-
-        // ارسال پیام خطا به کاربر
         $sent = sendMessage($userTrip['chat_id'], "دریافت فهرست قطارها برای تاریخ {$userTrip['date']} فعلاً انجام نشد. در بررسی بعد دوباره تلاش می‌کنیم.");
-
-        // ارسال اطلاعات خطا به لاگ یا ادمین (یا خود کاربر اگر مایل هستید)
-        file_put_contents('debug.log', "Received info: " . $debug_info . "\n", FILE_APPEND);
 
         if ($sent) { updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['bad_data_notif'=>1]); }
     }

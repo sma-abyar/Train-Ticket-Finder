@@ -150,7 +150,8 @@ and preserves its alert choices. Retrying the first check returns its recorded
 outcome without repeating accepted ticket messages. Unapproved users receive an
 explanation without triggering searches or delivery.
 Clearing the selected list pauses alerts; it never falls back to all trains.
-All enabled modes notify on availability or sufficient-capacity transitions;
+All enabled modes notify when a matching train appears, its eligible seat count
+changes, or a previously announced service disappears or no longer qualifies;
 unchanged inventory does not generate repeated alerts. Each new alert uses a
 normal Telegram notification, without requesting silent delivery.
 
