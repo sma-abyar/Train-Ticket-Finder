@@ -23,6 +23,10 @@ $runSummary(['poll']);
 $inventory([188=>3,189=>2]);
 $requests = $runSummary(['poll']);
 $sentRich = $events($requests,'sendRichMessage');
+$overview = json_decode($sentRich[0]['payload']['rich_message'],true)['html'];
+verify(str_contains($overview,'<table>') && substr_count($overview,'<tr>')===3
+    && str_contains($overview,'<th>ظرفیت</th>') && str_contains($overview,'<footer>'),
+    'The overview compares both trains in a labeled table with a separate check time');
 verify(count($sentRich)===1 && !$events($requests,'sendMessage') && $summaryMessage()!==$current,
     'A confirmed chat gets one Rich notification when both trains reopen');
 $current = $summaryMessage();
@@ -35,6 +39,8 @@ $requests = $runSummary(['tap',$current,$next]);
 $edits = $events($requests,'editMessageText');
 $payload = $edits[0]['payload'];
 $html = json_decode($payload['rich_message'],true)['html'];
+verify(!str_contains($html,'<table>') && str_contains($html,'ظرفیت باقی‌مانده <b>۲ صندلی</b>')
+    && str_contains($html,'بهای بلیت <b>۱٬۰۰۰ ریال</b>'),'A selected service shows its own capacity and fare');
 verify(count($edits)===1 && (int)$payload['message_id']===$current && !$events($requests,'sendMessage')
     && !$events($requests,'sendRichMessage') && str_contains($html,'۱۸۹'),
     'Paging Rich edits the selected train in the same message');

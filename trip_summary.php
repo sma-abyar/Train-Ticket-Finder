@@ -62,12 +62,63 @@ function handleTripFormatCallback(array $query): void
         ['inline_keyboard'=>[[['text'=>'قالب معمولی','callback_data'=>'trich:plain']]]],true,null,[],$outcome,$message);
 }
 
-function summaryRichHtml(string $text): string
+function formatTripSummary(array $trip, array $card, array $newOffers = [], ?int $checkedAt = null): array
 {
-    $lines = array_map(static fn($line)=>htmlspecialchars($line,ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5,'UTF-8'),
-        explode("\n",toPersianNumbers($text)));
-    $heading = array_shift($lines);
-    return '<h3>'.$heading.'</h3><p>'.implode('</p><p>',$lines).'</p>';
+    $escape = static fn($value)=>htmlspecialchars(toPersianNumbers((string)$value), ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8');
+    $route = translateRoute($trip['route']);
+    $meta = 'تاریخ حرکت '.$trip['date'].'   •   درخواست '.$trip['count'].' صندلی';
+    $sections = [$route."\n".$meta];
+    $html = '<h3>'.$escape($route).'</h3><p>'.$escape($meta).'</p>';
+    if ($newOffers) {
+        $notice = 'فرصت تازهٔ خرید برای '.implode('، ',array_map('summaryLabel',array_slice($newOffers,0,3)));
+        if (count($newOffers)>3) { $notice .= ' و '.(count($newOffers)-3).' قطار دیگر'; }
+        $sections[] = $notice;
+        $html .= '<p><b>'.$escape($notice).'</b></p>';
+    }
+    if ($card['status'] !== '') {
+        $sections[] = $card['status'];
+        $html .= '<p>'.$escape($card['status']).'</p>';
+    } elseif ($card['shown']) {
+        $blocks = [];
+        $rows = '';
+        foreach ($card['shown'] as $offer) {
+            $service = 'قطار '.$offer['number'].($offer['name'] !== '' ? '، '.$offer['name'] : '');
+            $seats = $offer['seats'].' صندلی';
+            if ($offer['seats'] < $trip['count']) { $seats .= ' (کمتر از درخواست)'; }
+            $amount = trim((string)$offer['price']);
+            if (preg_match('/^\d+$/D',trainEnglishDigits($amount))) {
+                $amount = preg_replace('/\B(?=(\d{3})+(?!\d))/', '٬', trainEnglishDigits($amount));
+            }
+            $fare = $amount === '' ? 'اعلام نشده' : $amount.' ریال';
+            $blocks[] = 'حرکت '.$offer['time'].'  |  '.$service."\n".$seats.'   •   بهای بلیت '.$fare;
+            if ($card['detail']) {
+                $html .= '<h4>'.$escape($service).'</h4><p>ساعت حرکت <b>'.$escape($offer['time']).'</b></p>'
+                    .'<p>ظرفیت باقی‌مانده <b>'.$escape($seats).'</b></p><p>بهای بلیت <b>'.$escape($fare).'</b></p>';
+            } else {
+                $rows .= '<tr><td><b>'.$escape($offer['time']).'</b><br>'.$escape($service).'</td>'
+                    .'<td>'.$escape($seats).'</td><td>'.$escape($fare).'</td></tr>';
+            }
+        }
+        if (!$card['detail']) {
+            $sections[] = $card['caption'];
+            $html .= '<h4>'.$escape($card['caption']).'</h4><table><tr><th>حرکت و قطار</th><th>ظرفیت</th><th>بهای بلیت</th></tr>'.$rows.'</table>';
+        }
+        $sections[] = implode("\n\n",$blocks);
+    }
+    if ($card['lost']) {
+        $label = 'دیگر قابل رزرو نیست';
+        $sections[] = $label."\n".implode("\n",$card['lost']);
+        $html .= '<details><summary>'.$label.'</summary>';
+        foreach ($card['lost'] as $reason) { $html .= '<p>'.$escape($reason).'</p>'; }
+        $html .= '</details>';
+    }
+    if ($checkedAt) {
+        $date = (new DateTimeImmutable('@'.$checkedAt))->setTimezone(new DateTimeZone('Asia/Tehran'));
+        $footer = 'آخرین بررسی موفق '.$date->format('Y/m/d').'، ساعت '.$date->format('H:i').' تهران';
+        $sections[] = $footer;
+        $html .= '<footer>'.$escape($footer).'</footer>';
+    }
+    return [implode("\n\n",$sections),$html];
 }
 
 function tripSummaryState(SQLite3 $db, int $id): array
@@ -131,23 +182,25 @@ function summaryView(array $trip, array $state): array
     $offers = $state['offers'];
     $rows = [];
     $nav = [];
-    $text = translateRoute($trip['route']).' · '.$trip['date'].' · سفر '.$trip['id'];
+    $card = ['status'=>'','shown'=>[],'lost'=>[],'caption'=>'','detail'=>false];
     $focus = $state['focus'];
     $key = $focus ?: (count($offers) === 1 ? array_key_first($offers) : '');
     if (!$state['available']) {
-        $text .= "\nموجودی تازه تأیید نشد. بررسی خودکار ادامه دارد.";
+        $card['status'] = 'موجودی تازه تأیید نشد. بررسی خودکار ادامه دارد.';
     } elseif ($focus && !isset($offers[$focus])) {
-        $text .= "\n".(isset($state['lost'][$focus]) ? implode(' · ',$state['lost'][$focus]) : 'قطار انتخاب‌شده فعلاً با شرایط سفر قابل رزرو نیست.');
+        $card['status'] = isset($state['lost'][$focus]) ? implode(' · ',$state['lost'][$focus]) : 'قطار انتخاب‌شده فعلاً با شرایط سفر قابل رزرو نیست.';
     } elseif (!$offers) {
-        $text .= "\nفعلاً گزینه‌ای مطابق شرایط سفرت قابل رزرو نیست.";
+        $card['status'] = 'فعلاً گزینه‌ای مطابق شرایط سفرت قابل رزرو نیست.';
     } else {
         $shown = $key ? [$key=>$offers[$key]] : summaryPage($offers,$state['page'],$prefix,$nav);
-        foreach ($shown as $code=>$offer) {
-            $label = summaryLabel($offer);
-            $text .= "\n".$label.' · '.$offer['name'].' · '.$offer['seats'].' صندلی';
-            if ($offer['price'] !== '') { $text .= ' · '.$offer['price'].' ریال'; }
-            if ($offer['seats'] < $trip['count']) { $text .= ' (کمتر از تعداد درخواستی)'; }
-            if (!$key) { $rows[] = [['text'=>'رزرو '.$label,'callback_data'=>$prefix.'pick:'.$code]]; }
+        $card['shown'] = $shown;
+        $card['detail'] = (bool)$key;
+        $card['caption'] = count($offers).' قطار قابل رزرو';
+        if (!$key && count($shown)<count($offers)) {
+            $card['caption'] .= '   •   صفحهٔ '.(1+intdiv(array_search(array_key_first($shown),array_keys($offers),true),6));
+        }
+        if (!$key) {
+            foreach ($shown as $code=>$offer) { $rows[] = [['text'=>'رزرو '.summaryLabel($offer),'callback_data'=>$prefix.'pick:'.$code]]; }
         }
         if ($key) {
             $offer = $offers[$key];
@@ -178,12 +231,12 @@ function summaryView(array $trip, array $state): array
         if ($switch) { array_unshift($rows,$switch); }
     }
     if ($state['available'] && !$focus && $state['lost']) {
-        foreach (array_slice($state['lost'],0,3) as $lost) { $text .= "\n".implode(' · ',$lost); }
+        foreach (array_slice($state['lost'],0,3) as $lost) { $card['lost'][] = implode(' · ',$lost); }
     }
     array_push($rows,...$nav);
     if ($focus) { $rows[] = [['text'=>'بازگشت به قطارها','callback_data'=>$prefix.'back']]; }
     $rows[] = [['text'=>'تنظیم هشدار سفر','callback_data'=>'train_follow_'.$trip['id']],tripAlertModeButton($trip)];
-    return [$text,['inline_keyboard'=>$rows]];
+    return [$card,['inline_keyboard'=>$rows]];
 }
 
 function retireSummaryKeyboard(SQLite3 $db, array $trip): void
@@ -205,31 +258,25 @@ function deliverSummary(SQLite3 $db, array $trip, array $state, bool $interactiv
     $id = (int)$trip['id'];
     $chat = $trip['chat_id'];
     if (!ticketTripSendAllowed($db,$trip)) { return false; }
-    [$text,$keyboard] = summaryView($trip,$state);
+    [$card,$keyboard] = summaryView($trip,$state);
     $format = followSql($db,'SELECT confirmed FROM trip_message_formats WHERE chat_id=:chat',
         [':chat'=>(string)$chat])->fetchArray(SQLITE3_ASSOC);
     $rich = !empty($format['confirmed']);
     $keyboard['inline_keyboard'][] = [$rich ? ['text'=>'قالب معمولی','callback_data'=>'trich:plain']
         : ['text'=>'آزمایش قالب ریچ','callback_data'=>'trich:try']];
-    $viewText = $text;
+    [$viewText] = formatTripSummary($trip,$card);
     $hash = hash('sha256',json_encode([$viewText,$keyboard],JSON_THROW_ON_ERROR));
     $notify = !$interactive && $state['available'] && $state['pending'];
     if (!$notify && $state['signature'] === $hash) {
         retireSummaryKeyboard($db,$trip);
         return true;
     }
-    if ($notify) {
-        $names = array_map('summaryLabel',array_slice(array_intersect_key($state['offers'],array_flip($state['pending'])),0,3));
-        $text = 'فرصت خرید: '.implode('، ',$names)."\n".$text;
-    }
-    if ($state['checked_at']) {
-        $date = (new DateTimeImmutable('@'.$state['checked_at']))->setTimezone(new DateTimeZone('Asia/Tehran'));
-        $text .= "\nبررسی موفق این موجودی: ".$date->format('Y-m-d H:i').' به وقت تهران';
-    }
+    $newOffers = $notify ? array_intersect_key($state['offers'],array_flip($state['pending'])) : [];
+    [$text,$richHtml] = formatTripSummary($trip,$card,$newOffers,$state['checked_at']);
     $old = (int)$state['message_id'];
     $edit = $old && !$notify ? $old : null;
     $context = ['kind'=>'trip_summary','trip_id'=>$id];
-    $html = $rich ? summaryRichHtml($text) : null;
+    $html = $rich ? $richHtml : null;
     $ok = sendMessage($chat,$text,$keyboard,true,null,$context,$outcome,$edit,$html);
     // Only retry another format when Telegram explicitly rejected the request.
     if ($rich && !$ok && in_array($outcome['code'],[400,404],true) && empty($outcome['missing_message'])) {
