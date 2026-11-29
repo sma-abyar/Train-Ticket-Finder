@@ -41,6 +41,7 @@ try {
         'telegram-app.php','telegram-app.html','telegram-app.css','telegram-app.js','miniapp-calendar.js','miniapp-motion.js','miniapp-people.js','passenger_app.php','miniapp_assets.php','trip_app.php','train_cities.json','telegram_delivery.php','broadcast_queue.php','diagnose_notifications.php'] as $file) {
         copy($root . '/' . $file, $temp . '/' . $file);
     }
+    copy($root.'/trip_summary.php', $temp.'/trip_summary.php');
     mkdir($temp.'/fonts');mkdir($temp.'/fonts/webfonts');
     copy($root.'/fonts/webfonts/Vazirmatn[wght].woff2',$temp.'/fonts/webfonts/Vazirmatn[wght].woff2');
     // Real rate limiting is verified with an injected clock in unit tests; keep
@@ -80,8 +81,22 @@ if ($path === '/search') {
         'wagon_name' => 'قطار', 'jdate_fa' => '1405-08-20', 'time' => '۱۲:۰۰', 'cost_title' => '10000000',
         'cost'=>1000000, 'owner_name'=>'فدک', 'iscompartment'=>1, 'compartment_capacity'=>4,
     ]]]]]);
-} elseif (in_array($path, ['/botTEST/sendMessage','/botTEST/editMessageText','/botTEST/answerCallbackQuery'], true)) {
-    if ($path==='/botTEST/sendMessage') {
+} elseif (in_array($path, ['/botTEST/sendMessage','/botTEST/sendRichMessage','/botTEST/editMessageText','/botTEST/answerCallbackQuery'], true)) {
+    if (isset($payload['rich_message'])) {
+        $rich = json_decode($payload['rich_message'],true);
+        if (!str_starts_with($rich['html'] ?? '', '<h3>') || isset($payload['text']) || isset($payload['parse_mode'])) {
+            http_response_code(400);echo '{"ok":false,"error_code":400,"description":"Invalid rich payload"}';return;
+        }
+        if (is_file(__DIR__.'/rich-error')) {
+            $error=(int)file_get_contents(__DIR__.'/rich-error');
+            http_response_code($error);echo json_encode(['ok'=>false,'error_code'=>$error,'description'=>'Rich request rejected']);return;
+        }
+    }
+    if ($path==='/botTEST/editMessageText' && is_file(__DIR__.'/deleted-summary')
+        && trim(file_get_contents(__DIR__.'/deleted-summary'))===(string)$payload['message_id']) {
+        http_response_code(400);echo '{"ok":false,"error_code":400,"description":"Bad Request: message to edit not found"}';return;
+    }
+    if ($path!=='/botTEST/answerCallbackQuery') {
         $markup=json_decode($payload['reply_markup'] ?? '{}',true);
         foreach ($markup['inline_keyboard'] ?? [] as $row) foreach ($row as $button) {
             if (isset($button['callback_data']) && (strlen($button['callback_data'])>64 || strlen($button['callback_data'])<1)) {
@@ -96,7 +111,7 @@ if ($path === '/search') {
             }
         }
     }
-    echo '{"ok":true}';
+    echo json_encode(['ok'=>true,'result'=>['message_id'=>(int)($payload['message_id'] ?? count(file(__DIR__.'/requests.jsonl')))]]);
 } elseif ($path === '/train/reservation/ticket-1/0') {
     if(is_file(__DIR__.'/reservation-failure')) { echo '{"status":"failed"}'; }
     else { echo '{"status":"success","rsid":"mock-reservation"}'; }
@@ -153,6 +168,7 @@ PHP);
 define('TRAIN_TICKET_BOT_LIBRARY_ONLY', true);
 require __DIR__ . '/bot.php';
 $db = initDatabase();
+$db->exec('CREATE TRIGGER test_detailed_alerts AFTER INSERT ON user_trips BEGIN UPDATE user_trips SET detailed_alerts=1 WHERE id=NEW.id; END');
 $db->exec("INSERT INTO users (chat_id, approved) VALUES ('101',1),('202',1),('303',1),('404',0)");
 $db->exec("INSERT INTO traveler_lists (id,chat_id,name,members) VALUES (11,'101','First user','[]'),(22,'202','Second user','[]')");
 $db->exec("INSERT INTO travelers (id,chat_id,first_name,last_name,national_code,passenger_type,gender,wheelchair) VALUES
@@ -955,6 +971,7 @@ PHP);
     echo "PASS Capacity, local filters, setup/edit callbacks, ownership, partial links and wheelchair payload\n";
     echo "PASS Follow selection: full catalog, signed mini app API, quiet steady states, reopening, edits and pause\n";
     echo "PASS Default all, per-message mute/restore, future trains, trip footer and menu controls\n";
+    require __DIR__.'/trip_summary_integration.php';
 } finally {
     if (isset($db) && $db instanceof SQLite3) { try { $db->close(); } catch (Throwable $ignored) {} }
     if (is_resource($appServer)) { proc_terminate($appServer); proc_close($appServer); }

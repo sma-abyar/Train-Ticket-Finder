@@ -43,11 +43,17 @@ final class TelegramMessageSender
             $http = (int)($result['http'] ?? 0);
             if ($http >= 200 && $http < 300 && is_array($data) && ($data['ok'] ?? false) === true) {
                 $this->record($chat, $context, true, 0, '');
+                $this->lastOutcome['message_id'] = (int)($data['result']['message_id'] ?? 0);
                 return true;
             }
             $code = (int)($data['error_code'] ?? $http);
             if ($code < 400) { $code = $http === 0 ? 503 : 502; }
             $description = is_string($data['description'] ?? null) ? $data['description'] : 'transport_or_invalid_response';
+            if (isset($payload['message_id']) && $code === 400 && stripos($description, 'message is not modified') !== false) {
+                $this->record($chat, $context, true, 0, '');
+                $this->lastOutcome['message_id'] = (int)$payload['message_id'];
+                return true;
+            }
             if ($attempt < 2 && $code === 400 && isset($payload['parse_mode']) && stripos($description, 'parse') !== false
                 && (stripos($description, 'entit') !== false || stripos($description, 'tag') !== false)) {
                 unset($payload['parse_mode']); // A rejected formatted request was not delivered.
@@ -60,6 +66,7 @@ final class TelegramMessageSender
             }
             if ($code === 403) { $this->blocked[$chat] = true; }
             $this->record($chat, $context, false, $code, $description, (int)($result['errno'] ?? 0),$code===429?$retry:0);
+            $this->lastOutcome['missing_message'] = $code === 400 && stripos($description, 'message to edit not found') !== false;
             return false;
         }
         $this->record($chat, $context, false, 429, 'retry_limit');
@@ -125,6 +132,8 @@ function ensureTelegramDeliveryTables(SQLite3 $db): void
 {
     foreach ([
         'CREATE TABLE IF NOT EXISTS telegram_send_limits (bucket TEXT PRIMARY KEY,not_before REAL NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS trip_message_formats (chat_id TEXT PRIMARY KEY, confirmed INTEGER NOT NULL DEFAULT 0,
+            probe TEXT, probe_message INTEGER, expires_at INTEGER)',
         'CREATE TABLE IF NOT EXISTS telegram_ticket_delivery (trip_id INTEGER NOT NULL,train_key TEXT NOT NULL,kind TEXT NOT NULL,chat_id TEXT NOT NULL,last_attempt_at INTEGER NOT NULL,last_success_at INTEGER,error_code INTEGER NOT NULL,error TEXT NOT NULL,attempts INTEGER NOT NULL,PRIMARY KEY(trip_id,train_key,kind))',
         'CREATE TABLE IF NOT EXISTS ticket_poll_status (trip_id INTEGER PRIMARY KEY,checked_at INTEGER NOT NULL,inventory_ok INTEGER NOT NULL,eligible_count INTEGER NOT NULL,sent_count INTEGER NOT NULL,failed_count INTEGER NOT NULL,suppressed_count INTEGER NOT NULL)',
         'CREATE TABLE IF NOT EXISTS ticket_worker_status (id INTEGER PRIMARY KEY CHECK(id=1),started_at INTEGER,finished_at INTEGER,error TEXT)',

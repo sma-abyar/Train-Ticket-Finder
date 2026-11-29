@@ -5,6 +5,7 @@ require_once __DIR__ . '/expired_trips.php';
 require_once __DIR__ . '/trip_preferences.php';
 require_once __DIR__ . '/trip_filter_ui.php';
 require_once __DIR__ . '/train_follow_bot.php';
+require_once __DIR__ . '/trip_summary.php';
 require_once __DIR__ . '/telegram_delivery.php';
 require_once __DIR__ . '/traveler_list_storage.php';
 require_once __DIR__ . '/notification_diagnostics.php';
@@ -449,7 +450,7 @@ function requestTicketSearch(array $postFields, bool $updateCatalog = true)
 }
 
 // Keep each user's existing messages, notification flags and reservation buttons.
-function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $deferFooter = null, ?string $runToken=null)
+function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $deferFooter = null, ?string $runToken=null, ?int $checkedAt=null)
 {
     // A check can cross midnight after the initial cleanup.
     if (isTripExpired($userTrip['date'])) {
@@ -465,6 +466,10 @@ function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $de
     $data = $batch->get($userTrip);
     // The trip may have been edited or paused while the provider was responding.
     if (!ticketTripSendAllowed($notificationDb, $userTrip)) {
+        return;
+    }
+    if (empty($userTrip['detailed_alerts'])) {
+        publishTripSummary($notificationDb, $userTrip, trainSearchTickets($data), $checkedAt);
         return;
     }
     $customSelection = in_array(tripFollowMode($userTrip), ['selected', 'except'], true);
@@ -659,10 +664,10 @@ function toEnglishNumbers($string)
 }
 
 
-function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $parseMode = 'Markdown', array $context = [], ?array &$outcome = null)
+function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $parseMode = 'Markdown', array $context = [], ?array &$outcome = null, ?int $editId = null, ?string $richHtml = null)
 {
     $botToken = $GLOBALS['botToken'];
-    $url = "https://api.telegram.org/bot$botToken/sendMessage";
+    $url = "https://api.telegram.org/bot$botToken/";
 
     if ($isPersian) {
         $text = toPersianNumbers($text);
@@ -675,15 +680,22 @@ function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $p
     if ($parseMode !== null) {
         $postData['parse_mode'] = $parseMode;
     }
+    if ($editId !== null) { $postData['message_id'] = $editId; }
 
     if ($replyMarkup) {
         $postData['reply_markup'] = json_encode($replyMarkup);
+    }
+    if ($richHtml !== null) {
+        unset($postData['text'], $postData['parse_mode']);
+        $postData['rich_message'] = json_encode(['html'=>$richHtml], JSON_THROW_ON_ERROR);
     }
 
     static $sender = null;
     if ($sender === null) {
         $sender = new TelegramMessageSender(initDatabase(), static function (array $payload) use ($url): array {
-            $ch = curl_init($url);
+            $method = isset($payload['message_id']) ? 'editMessageText'
+                : (isset($payload['rich_message']) ? 'sendRichMessage' : 'sendMessage');
+            $ch = curl_init($url . $method);
             curl_setopt_array($ch, [CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>10,CURLOPT_TIMEOUT=>30,CURLOPT_POSTFIELDS=>$payload]);
             $response = curl_exec($ch);
             $result = ['http'=>(int)curl_getinfo($ch,CURLINFO_HTTP_CODE),'errno'=>curl_errno($ch),'data'=>is_string($response)?json_decode($response,true):null];
@@ -757,7 +769,11 @@ if (isset($update['message']['web_app_data'])) {
     handleCallbackQuery($update['callback_query']);
 } elseif (isset($update['message'])) {
     $chat_id = $update['message']['chat']['id'];
-    $text = toEnglishNumbers($update['message']['text']);
+    $text = toEnglishNumbers($update['message']['text'] ?? '');
+    if ($text === '/plain') {
+        usePlainTripMessages($chat_id);
+        return;
+    }
 
     // Handle cancel button
     if ($text === 'لغو') {
@@ -1089,6 +1105,14 @@ function handleCallbackQuery($callback_query)
     $chat_id = $callback_query['message']['chat']['id'];
     $data = $callback_query['data'];
     $message_id = $callback_query['message']['message_id'];
+    if (str_starts_with($data, 'trich:')) {
+        handleTripFormatCallback($callback_query);
+        return;
+    }
+    if (str_starts_with($data, 'ts:')) {
+        handleTripSummaryCallback($chat_id, (int)$message_id, $data, $callback_query['id']);
+        return;
+    }
     if(preg_match('/^ticket_lists_([a-f0-9]{32})$/D',$data,$match)){
         if(isset($callback_query['id']))answerCallbackQuery($callback_query['id'],'در حال خواندن لیست‌ها');
         showCurrentTicketLists($chat_id,$match[1]);return;
@@ -2382,6 +2406,7 @@ function modifyTicketMessage($message, $userTrip, $ticket, $lists)
     $keyboard[] = [['text'=>'دیگه این قطار رو نمی‌خوام',
         'callback_data'=>'train_mute_' . $userTrip['id'] . '_' . substr(trainFollowKey($ticket), 0, 24)]];
     $keyboard[] = [['text'=>'فیلترهای این سفر', 'callback_data'=>'trip_settings_' . $userTrip['id']]];
+    $keyboard[] = [['text'=>'فقط اعلان فرصت خرید','callback_data'=>'ts:'.$userTrip['id'].':summary']];
     $callbackDb=initDatabase();
     $keyboard[]=[['text'=>'انتخاب یا به‌روزرسانی لیست رزرو','callback_data'=>ticketListPickerCallback($callbackDb,$userTrip,$ticket)]];
 

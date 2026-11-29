@@ -349,9 +349,9 @@
     diagnostics.push(next.last_poll ? 'بررسی ارسال: ' + new Date(Number(next.last_poll.checked_at) * 1000).toLocaleString('fa-IR') : 'هنوز بررسی ارسال برای این سفر ثبت نشده است.');
     if (next.worker?.error) diagnostics.push('آخرین بررسی خودکار با خطا پایان یافته است.');
     if (next.last_poll && Number(next.last_poll.inventory_ok) === 0) diagnostics.push('دریافت از فروشنده ناموفق بود؛ موجودی نمایش‌داده‌شده از حافظه است.');
-    const lastSent = Math.max(0,...next.options.map(item => Number(item.last_sent_at) || 0));
+    const lastSent = next.detailed_alerts === false ? Number(next.summary_delivery?.last_success_at) : Math.max(0,...next.options.map(item => Number(item.last_sent_at) || 0));
     if (lastSent) diagnostics.push('آخرین پذیرش پیام توسط تلگرام: ' + new Date(lastSent * 1000).toLocaleString('fa-IR'));
-    diagnostics.push('موجودشدن قطار، تغییر ظرفیت مطابق شرایط سفر و پایان موجودی اعلام‌شده پیام دارد. ظرفیت ثابت دوباره اعلام نمی‌شود.');
+    diagnostics.push(next.detailed_alerts === false ? 'فرصت خرید تازه اعلان دارد. تغییر ظرفیت و پایان موجودی در پیام خلاصهٔ سفر نمایش داده می‌شود.' : 'موجودشدن قطار، تغییر ظرفیت مطابق شرایط سفر و پایان موجودی اعلام‌شده پیام دارد. ظرفیت ثابت دوباره اعلام نمی‌شود.');
     diagnostics.push('به‌روزرسانی فهرست فقط موجودی را دریافت می‌کند؛ ارسال پیام در بررسی خودکار انجام می‌شود.');
     $('catalog-time').textContent = diagnostics.join('\n');
     $('alert-controls').hidden = false;

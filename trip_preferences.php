@@ -12,7 +12,7 @@ function ensureTripPreferencesSchema(SQLite3 $db): void
         $result->finalize();
         return $names;
     };
-    $required = ['allow_partial_capacity', 'search_filters', 'follow_mode', 'followed_trains', 'excluded_trains', 'follow_revision'];
+    $required = ['allow_partial_capacity', 'search_filters', 'follow_mode', 'followed_trains', 'excluded_trains', 'follow_revision', 'detailed_alerts'];
     if (!array_diff($required, $columns())) {
         return;
     }
@@ -29,6 +29,7 @@ function ensureTripPreferencesSchema(SQLite3 $db): void
             'followed_trains' => "TEXT NOT NULL DEFAULT '[]'",
             'excluded_trains' => "TEXT NOT NULL DEFAULT '[]'",
             'follow_revision' => 'INTEGER NOT NULL DEFAULT 0',
+            'detailed_alerts' => 'INTEGER NOT NULL DEFAULT 0',
         ] as $name => $definition) {
             if (!in_array($name, $existing, true) && !$db->exec("ALTER TABLE user_trips ADD COLUMN $name $definition")) {
                 throw new RuntimeException($db->lastErrorMsg());
