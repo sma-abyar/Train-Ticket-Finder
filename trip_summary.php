@@ -13,6 +13,27 @@ function usePlainTripMessages($chat): void
     sendMessage($chat,'قالب معمولی فعال شد. خلاصهٔ سفرها در بررسی بعدی با همین قالب نمایش داده می‌شود.',null,true,null);
 }
 
+function tripMessagesAreRich(SQLite3 $db, $chat): bool
+{
+    $format = followSql($db,'SELECT confirmed FROM trip_message_formats WHERE chat_id=:chat',
+        [':chat'=>(string)$chat])->fetchArray(SQLITE3_ASSOC);
+    return !empty($format['confirmed']);
+}
+
+function showTripMessageSettings($chat, ?int $message = null): void
+{
+    if (!isUserApproved($chat)) {
+        sendMessage($chat,'تنظیمات پس از تأیید حساب در دسترس است.',null,true,null);
+        return;
+    }
+    $rich = tripMessagesAreRich(initDatabase(),$chat);
+    $current = $rich ? 'ریچ' : 'معمولی';
+    $button = $rich ? ['text'=>'انتخاب قالب معمولی','callback_data'=>'trich:useplain']
+        : ['text'=>'پیش‌نمایش قالب ریچ','callback_data'=>'trich:preview'];
+    sendMessage($chat,"تنظیمات ربات — نمایش پیام‌های سفر\n\nقالب فعلی: $current\nاین تنظیم برای خلاصهٔ همهٔ سفرها در این گفتگو اعمال می‌شود.",
+        ['inline_keyboard'=>[[$button]]],true,null,[],$outcome,$message);
+}
+
 function handleTripFormatCallback(array $query): void
 {
     $chat = (string)$query['message']['chat']['id'];
@@ -23,12 +44,19 @@ function handleTripFormatCallback(array $query): void
     }
     $db = initDatabase();
     $params = [':chat'=>$chat];
-    if ($query['data'] === 'trich:plain') {
-        followSql($db,'DELETE FROM trip_message_formats WHERE chat_id=:chat',$params);
-        answerCallbackQuery($queryId,'قالب معمولی در بررسی بعدی اعمال می‌شود.');
+    $message = (int)$query['message']['message_id'];
+    if (in_array($query['data'],['trich:settings','trich:try','trich:plain'],true)) {
+        answerCallbackQuery($queryId,'');
+        showTripMessageSettings($chat);
         return;
     }
-    if ($query['data'] === 'trich:try') {
+    if ($query['data'] === 'trich:useplain') {
+        followSql($db,'DELETE FROM trip_message_formats WHERE chat_id=:chat',$params);
+        answerCallbackQuery($queryId,'قالب معمولی در بررسی بعدی اعمال می‌شود.');
+        showTripMessageSettings($chat,$message);
+        return;
+    }
+    if ($query['data'] === 'trich:preview') {
         $code = bin2hex(random_bytes(12));
         $params[':code'] = $code;
         $params[':expires'] = time()+600;
@@ -49,17 +77,16 @@ function handleTripFormatCallback(array $query): void
         answerCallbackQuery($queryId,'دکمه معتبر نیست.');
         return;
     }
-    $message = (int)$query['message']['message_id'];
     followSql($db,'UPDATE trip_message_formats SET confirmed=1,probe=NULL,probe_message=NULL,expires_at=NULL
         WHERE chat_id=:chat AND probe=:code AND probe_message=:message AND expires_at>=:now',
         [':chat'=>$chat,':code'=>$match[1],':message'=>$message,':now'=>time()]);
     if (!$db->changes()) {
-        answerCallbackQuery($queryId,'این نمونه منقضی شده است. دوباره آزمایش کن.',true);
+        answerCallbackQuery($queryId,'این نمونه منقضی شده است. از تنظیمات ربات دوباره پیش‌نمایش بگیر.',true);
         return;
     }
     answerCallbackQuery($queryId,'ریچ برای این گفتگو فعال شد.');
-    sendMessage($chat,'ریچ برای خلاصهٔ سفرها فعال شد. برای برگشت از هر دستگاه، /plain را بفرست.',
-        ['inline_keyboard'=>[[['text'=>'قالب معمولی','callback_data'=>'trich:plain']]]],true,null,[],$outcome,$message);
+    sendMessage($chat,'ریچ برای خلاصهٔ سفرها فعال شد.',
+        ['inline_keyboard'=>[[['text'=>'تنظیمات ربات','callback_data'=>'trich:settings']]]],true,null,[],$outcome,$message);
 }
 
 function formatTripSummary(array $trip, array $card, array $newOffers = [], ?int $checkedAt = null): array
@@ -165,15 +192,55 @@ function summaryLabel(array $offer): string
     return 'قطار '.$offer['number'].' · '.$offer['time'];
 }
 
-function summaryPage(array $items, int $requested, string $prefix, array &$rows): array
+function summaryPage(array $items, int $requested, string $callbackPrefix, array &$rows): array
 {
     $last = max(0, (int)ceil(count($items)/6)-1);
     $page = min(max(0,$requested),$last);
     $buttons = [];
-    if ($page > 0) { $buttons[] = ['text'=>'قبلی','callback_data'=>$prefix.'page:'.($page-1)]; }
-    if ($page < $last) { $buttons[] = ['text'=>'بعدی','callback_data'=>$prefix.'page:'.($page+1)]; }
+    if ($page > 0) { $buttons[] = ['text'=>'قبلی','callback_data'=>$callbackPrefix.($page-1)]; }
+    if ($page < $last) { $buttons[] = ['text'=>'بعدی','callback_data'=>$callbackPrefix.($page+1)]; }
     if ($buttons) { $rows[] = $buttons; }
     return array_slice($items,$page*6,6,true);
+}
+
+function summaryVisibleTrain(array $state): string
+{
+    return $state['focus'] ?: (count($state['offers']) === 1 ? (string)array_key_first($state['offers']) : '');
+}
+
+function summaryBookingRows(array $trip, string $key, array $offer, int $listPage): array
+{
+    $prefix = 'ts:'.$trip['id'].':';
+    $lists = array_values(array_filter(listTravelerLists($trip['chat_id']),static fn($list)=>$list['member_count'] > 0
+        && ($list['seat_count'] ?? $list['member_count']) <= $offer['seats']));
+    $book = static fn(array $list)=>['text'=>'رزرو با «'.$list['name'].'»',
+        'callback_data'=>$prefix.'book:'.$key.':'.$list['id']];
+    $picker = ['text'=>'رزرو با لیست','callback_data'=>$prefix.'lists:'.$key];
+    $manage = ['text'=>'لیست‌های مسافر','callback_data'=>$prefix.'lists:'.$key];
+    $people = trainMiniAppUrl('people');
+    if ($people && (count($lists) <= 1 || $listPage > 0)) {
+        $token = substr(ticketListPickerCallback(initDatabase(),$trip,$offer),strlen('ticket_lists_'));
+        $manage = ['text'=>'لیست‌های مسافر','web_app'=>['url'=>$people.'&section=lists&ticket='.$token]];
+    }
+    if ($listPage > 0) {
+        $nav = [];
+        $rows = [];
+        foreach (summaryPage($lists,$listPage-1,$prefix.'listpage:'.$key.':',$nav) as $list) {
+            $rows[] = [$book($list)];
+        }
+        array_push($rows,...$nav);
+        $rows[] = [$people ? $manage : ['text'=>'ساخت لیست مسافر','callback_data'=>'add_traveler_list']];
+        $rows[] = [['text'=>'بازگشت به رزرو','callback_data'=>$prefix.'pick:'.$key]];
+        return [$rows,[]];
+    }
+    $buy = ['text'=>'خرید از فروشنده','url'=>'https://ghasedak24.com/train/reservation/'.rawurlencode($offer['id'])
+        .'/0/'.min($trip['count'],$offer['seats']).'-0-0/'.$trip['coupe']];
+    $purchase = match(count($lists)) {
+        0 => [$buy],
+        1 => [$book($lists[0]),$buy],
+        default => [$picker,$buy],
+    };
+    return [[$purchase],count($lists) <= 1 ? [$manage] : []];
 }
 
 function summaryView(array $trip, array $state): array
@@ -184,7 +251,9 @@ function summaryView(array $trip, array $state): array
     $nav = [];
     $card = ['status'=>'','shown'=>[],'lost'=>[],'caption'=>'','detail'=>false];
     $focus = $state['focus'];
-    $key = $focus ?: (count($offers) === 1 ? array_key_first($offers) : '');
+    $key = summaryVisibleTrain($state);
+    $listPage = $focus ? (int)$state['page'] : 0;
+    $management = [];
     if (!$state['available']) {
         $card['status'] = 'موجودی تازه تأیید نشد. بررسی خودکار ادامه دارد.';
     } elseif ($focus && !isset($offers[$focus])) {
@@ -192,7 +261,7 @@ function summaryView(array $trip, array $state): array
     } elseif (!$offers) {
         $card['status'] = 'فعلاً گزینه‌ای مطابق شرایط سفرت قابل رزرو نیست.';
     } else {
-        $shown = $key ? [$key=>$offers[$key]] : summaryPage($offers,$state['page'],$prefix,$nav);
+        $shown = $key ? [$key=>$offers[$key]] : summaryPage($offers,$state['page'],$prefix.'page:',$nav);
         $card['shown'] = $shown;
         $card['detail'] = (bool)$key;
         $card['caption'] = count($offers).' قطار قابل رزرو';
@@ -203,43 +272,31 @@ function summaryView(array $trip, array $state): array
             foreach ($shown as $code=>$offer) { $rows[] = [['text'=>'رزرو '.summaryLabel($offer),'callback_data'=>$prefix.'pick:'.$code]]; }
         }
         if ($key) {
-            $offer = $offers[$key];
-            $rows[] = [['text'=>'خرید از فروشنده','url'=>'https://ghasedak24.com/train/reservation/'.rawurlencode($offer['id'])
-                .'/0/'.min($trip['count'],$offer['seats']).'-0-0/'.$trip['coupe']]];
-            $lists = array_filter(listTravelerLists($trip['chat_id']),static fn($list)=>$list['member_count'] > 0
-                && ($list['seat_count'] ?? $list['member_count']) <= $offer['seats']);
-            foreach (summaryPage($lists,$state['page'],$prefix,$nav) as $list) {
-                $rows[] = [['text'=>'رزرو برای '.$list['name'].' ('.$list['member_count'].' نفر)',
-                    'callback_data'=>$prefix.'book:'.$key.':'.$list['id']]];
+            [$rows,$management] = summaryBookingRows($trip,$key,$offers[$key],$listPage);
+            if ($listPage > 0) {
+                return [$card,['inline_keyboard'=>$rows]];
             }
-            $people = trainMiniAppUrl('people');
-            if ($people) {
-                $picker = ticketListPickerCallback(initDatabase(),$trip,$offer);
-                $rows[] = [['text'=>'انتخاب یا ساخت لیست در مینی‌اپ','web_app'=>[
-                    'url'=>$people.'&section=lists&ticket='.substr($picker,strlen('ticket_lists_'))]]];
-            }
-            $rows[] = [['text'=>'به‌روزرسانی لیست‌ها','callback_data'=>$prefix.'pick:'.$key]];
-            $rows[] = [['text'=>'خاموش کردن هشدار این قطار','callback_data'=>'train_mute_'.$trip['id'].'_'.$offer['mute_key']]];
         }
     }
-    if ($focus && $state['available'] && $offers) {
+    if ($focus && (!$state['available'] || count($offers) > 1 || !isset($offers[$focus]))) {
         $keys = array_keys($offers);
         $index = array_search($focus,$keys,true);
         $switch = [];
-        if ($index !== false && $index > 0) {
+        if ($state['available'] && $index !== false && $index > 0) {
             $switch[] = ['text'=>'قطار قبلی','callback_data'=>$prefix.'pick:'.$keys[$index-1]];
         }
-        if ($index === false || isset($keys[$index+1])) {
-            $switch[] = ['text'=>'قطار بعدی','callback_data'=>$prefix.'pick:'.$keys[$index === false ? 0 : $index+1]];
+        $switch[] = ['text'=>'همهٔ قطارها','callback_data'=>$prefix.'back'];
+        if ($state['available'] && $index !== false && isset($keys[$index+1])) {
+            $switch[] = ['text'=>'قطار بعدی','callback_data'=>$prefix.'pick:'.$keys[$index+1]];
         }
-        if ($switch) { array_unshift($rows,$switch); }
+        $rows[] = $switch;
     }
     if ($state['available'] && !$focus && $state['lost']) {
         foreach (array_slice($state['lost'],0,3) as $lost) { $card['lost'][] = implode(' · ',$lost); }
     }
     array_push($rows,...$nav);
-    if ($focus) { $rows[] = [['text'=>'بازگشت به قطارها','callback_data'=>$prefix.'back']]; }
-    $rows[] = [['text'=>'تنظیم هشدار سفر','callback_data'=>'train_follow_'.$trip['id']],tripAlertModeButton($trip)];
+    $management[] = ['text'=>'تنظیم هشدار','callback_data'=>$prefix.'alert'.($key && isset($offers[$key]) ? ':'.$key : '')];
+    $rows[] = $management;
     return [$card,['inline_keyboard'=>$rows]];
 }
 
@@ -263,13 +320,9 @@ function deliverSummary(SQLite3 $db, array $trip, array $state, bool $interactiv
     $chat = $trip['chat_id'];
     if (!ticketTripSendAllowed($db,$trip)) { return false; }
     [$card,$keyboard] = summaryView($trip,$state);
-    $format = followSql($db,'SELECT confirmed FROM trip_message_formats WHERE chat_id=:chat',
-        [':chat'=>(string)$chat])->fetchArray(SQLITE3_ASSOC);
-    $rich = !empty($format['confirmed']);
-    $keyboard['inline_keyboard'][] = [$rich ? ['text'=>'قالب معمولی','callback_data'=>'trich:plain']
-        : ['text'=>'آزمایش قالب ریچ','callback_data'=>'trich:try']];
+    $rich = tripMessagesAreRich($db,$chat);
     [$viewText] = formatTripSummary($trip,$card);
-    $hash = hash('sha256',json_encode([$viewText,$keyboard],JSON_THROW_ON_ERROR));
+    $hash = hash('sha256',json_encode([$viewText,$keyboard,$rich],JSON_THROW_ON_ERROR));
     $notify = !$interactive && $state['available'] && $state['pending'];
     if (!$notify && $state['signature'] === $hash) {
         retireSummaryKeyboard($db,$trip);
@@ -285,11 +338,9 @@ function deliverSummary(SQLite3 $db, array $trip, array $state, bool $interactiv
     // Only retry another format when Telegram explicitly rejected the request.
     if ($rich && !$ok && in_array($outcome['code'],[400,404],true) && empty($outcome['missing_message'])) {
         followSql($db,'UPDATE trip_message_formats SET confirmed=0 WHERE chat_id=:chat',[':chat'=>(string)$chat]);
-        $keyboard['inline_keyboard'][count($keyboard['inline_keyboard'])-1] =
-            [['text'=>'آزمایش قالب ریچ','callback_data'=>'trich:try']];
         $html = null;
         $ok = sendMessage($chat,$text,$keyboard,true,null,$context,$outcome,$edit);
-        $hash = hash('sha256',json_encode([$viewText,$keyboard],JSON_THROW_ON_ERROR));
+        $hash = hash('sha256',json_encode([$viewText,$keyboard,false],JSON_THROW_ON_ERROR));
     }
     if (!$ok && $edit && !empty($outcome['missing_message'])) {
         $edit = null;
@@ -306,7 +357,7 @@ function deliverSummary(SQLite3 $db, array $trip, array $state, bool $interactiv
 
 function handleTripSummaryCallback($chat, int $message, string $data, string $query): void
 {
-    if (!preg_match('/^ts:(\d+):(detail|summary|back|page|pick|book)(?::([a-f0-9]+))?(?::(\d+))?$/D',$data,$m)) {
+    if (!preg_match('/^ts:(\d+):(detail|summary|back|page|pick|book|lists|listpage|alert)(?::([a-f0-9]+))?(?::(\d+))?$/D',$data,$m)) {
         answerCallbackQuery($query,'دکمه معتبر نیست.'); return;
     }
     $db = initDatabase();
@@ -340,8 +391,17 @@ function handleTripSummaryCallback($chat, int $message, string $data, string $qu
             throw new RuntimeException('از جدیدترین پیام این سفر استفاده کن.');
         }
         $key = $m[3] ?? '';
+        $visible = summaryVisibleTrain($state);
+        if ($action === 'alert') {
+            if ($key !== '' && ($visible !== $key || !isset($state['offers'][$key]))) {
+                throw new RuntimeException('تنظیمات را از دکمهٔ قطار فعلی باز کن.');
+            }
+            answerCallbackQuery($query,'');
+            $answered = true;
+            showTrainFollowPicker($chat,$id,$state['offers'][$key] ?? null);
+            return;
+        }
         if ($action === 'book') {
-            $visible = $state['focus'] ?: (count($state['offers']) === 1 ? array_key_first($state['offers']) : '');
             if (!$state['available'] || $visible !== $key || !isset($state['offers'][$key],$m[4])) {
                 throw new RuntimeException('برای رزرو از دکمه‌های قطار فعلی استفاده کن.');
             }
@@ -373,9 +433,15 @@ function handleTripSummaryCallback($chat, int $message, string $data, string $qu
             return;
         }
         if ($action === 'pick' && (!$state['available'] || !isset($state['offers'][$key]))) { throw new RuntimeException('قطار دیگر قابل انتخاب نیست.'); }
-        if ($action === 'page' && !ctype_digit($key)) { throw new RuntimeException('صفحه معتبر نیست.'); }
-        $focus = match($action) { 'back'=>'', 'pick'=>$key, default=>$state['focus'] };
-        $page = $action === 'page' ? (int)$key : 0;
+        if ($action === 'page' && (!ctype_digit($key) || $state['focus'])) { throw new RuntimeException('صفحه معتبر نیست.'); }
+        if (in_array($action,['lists','listpage'],true)
+            && (!$state['available'] || $visible !== $key || !isset($state['offers'][$key])
+                || ($action === 'listpage' && (!$state['focus'] || !(int)$state['page'] || !isset($m[4]))))) {
+            throw new RuntimeException('لیست‌ها را از دکمهٔ قطار فعلی باز کن.');
+        }
+        $focus = match($action) { 'back'=>'', 'pick','lists','listpage'=>$key, default=>$state['focus'] };
+        // Overview pages are zero-based. A focused train uses zero for its card and positive pages for its list picker.
+        $page = match($action) { 'page'=>(int)$key, 'lists'=>1, 'listpage'=>1+(int)$m[4], default=>0 };
         answerCallbackQuery($query,'');
         $answered = true;
         if (!deliverSummary($db,$trip,array_replace($state,['focus'=>$focus,'page'=>$page]),true)) {

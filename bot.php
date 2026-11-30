@@ -774,6 +774,12 @@ if (isset($update['message']['web_app_data'])) {
         usePlainTripMessages($chat_id);
         return;
     }
+    if ($text === 'تنظیمات ربات' || $text === '/settings') {
+        if ((string)($update['message']['from']['id'] ?? '') === (string)$chat_id) {
+            showTripMessageSettings($chat_id);
+        }
+        return;
+    }
 
     // Handle cancel button
     if ($text === 'لغو') {
@@ -2755,7 +2761,7 @@ function getMainMenuKeyboard($chat_id)
         [['text' => 'تنظیم سفر', 'web_app' => ['url' => 'https://botstorage.s3.ir-thr-at1.arvanstorage.ir/telegram-route.html']], ['text' => 'نمایش سفرها']],
         [['text'=>'مدیریت هشدارها']],
         [['text' => 'مسافران سابق'], ['text' => 'لیست‌های مسافران']],
-        [['text' => 'اطلاعات شخصی']]
+        [['text' => 'اطلاعات شخصی'], ['text' => 'تنظیمات ربات']]
     ];
 
     if (trainMiniAppUrl() !== null) {

@@ -1,7 +1,10 @@
 <?php
 // Reuse the trip with two available services and an owned passenger list.
 $current = $summaryMessage();
-$requests = $runSummary(['tap',$current,'trich:try']);
+$settings = $events($runSummary(['menu']),'sendMessage');
+verify(count($settings)===1 && str_contains($settings[0]['payload']['text'],'معمولی')
+    && $actions($settings[0])===['trich:preview'],'Bot settings show the active format and expose the Rich preview');
+$requests = $runSummary(['tap',$current,'trich:preview']);
 $samples = $events($requests,'sendRichMessage');
 verify(count($samples)===1 && !$events($requests,'sendMessage'),'Rich sample is sent only on request');
 $sample = $db->querySingle("SELECT probe_message FROM trip_message_formats WHERE chat_id='987'");
@@ -18,6 +21,10 @@ $requests = $runSummary(['poll']);
 $edits = $events($requests,'editMessageText');
 verify(count($edits)===1 && (int)$edits[0]['payload']['message_id']===$current && isset($edits[0]['payload']['rich_message']),
     'A confirmed sample enables Rich on the current summary');
+verify(!array_filter($actions($edits[0]),static fn($action)=>str_starts_with($action,'trich:')),
+    'Rich cards also keep format controls in settings');
+$settings = $events($runSummary(['menu']),'sendMessage');
+verify($actions($settings[0])===['trich:useplain'],'The settings show how to return to plain after confirmation');
 $inventory([]);
 $runSummary(['poll']);
 $inventory([188=>3,189=>2]);
@@ -64,4 +71,8 @@ verify(count($edits)===2 && isset($edits[0]['payload']['rich_message']) && isset
 unlink($temp.'/rich-error');
 $requests = $runSummary(['tap',$current,$next]);
 verify(isset($events($requests,'editMessageText')[0]['payload']['text']),'Plain fallback also pages trains and their buttons');
+$requests = $runSummary(['tap',$sample,'trich:useplain']);
+$settings = $events($requests,'editMessageText');
+verify(count($settings)===1 && str_contains($settings[0]['payload']['text'],'معمولی')
+    && $actions($settings[0])===['trich:preview'],'Choosing plain returns to the updated settings panel');
 echo "PASS Rich trip cards: interactive capability confirmation, same-message paging and booking buttons, safe plain fallback\n";

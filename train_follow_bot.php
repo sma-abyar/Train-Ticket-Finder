@@ -193,36 +193,39 @@ function initialTripCheckResult(?array $poll, string $source, ?int $checkedAt = 
         'eligible_count'=>(int)($poll['eligible_count'] ?? 0), 'sent_count'=>(int)($poll['sent_count'] ?? 0), 'message'=>$message];
 }
 
-function showTrainFollowPicker($chatId, int $tripId): void
+function showTrainFollowPicker($chatId, int $tripId, ?array $train = null): void
 {
     $db = initDatabase();
     try {
         $trip = ownedFollowTrip($db, $tripId, (string) $chatId);
         $url = followMiniAppUrl($tripId);
+        $mute = $train === null ? null : ['text'=>'خاموش کردن هشدار قطار '.$train['number'],
+            'callback_data'=>'train_mute_'.$tripId.'_'.$train['mute_key']];
         if ($url !== null) {
             sendMessage($chatId, "قطارهای سفر {$trip['date']} را برای هشدار انتخاب کنید. قطارهای ناموجود هم قابل انتخاب‌اند.\nانتخاب‌ها بعداً قابل ویرایش‌اند.", [
                 'inline_keyboard'=>[
                     [['text'=>'انتخاب قطارهای هشدار', 'web_app'=>['url'=>$url]]],
                     [['text'=>'انتخاب داخل گفتگو', 'callback_data'=>'train_follow_native_' . $tripId]],
                     [tripAlertModeButton($trip)],
+                    ...($mute ? [[$mute]] : []),
                     [['text'=>'فیلترهای سفر', 'callback_data'=>'trip_settings_' . $tripId],
                         ['text'=>'مدیریت هشدارهای سفرها', 'callback_data'=>'train_follow_trips']],
                 ]
             ], true, null);
             return;
         }
-        startNativeTrainFollowPicker($chatId, $trip);
+        startNativeTrainFollowPicker($chatId, $trip, $mute);
     } catch (Throwable $error) {
         sendMessage($chatId, in_array($error->getCode(), [400,404,409,503], true)
             ? $error->getMessage() : 'باز کردن تنظیمات هشدار انجام نشد؛ دوباره تلاش کنید.', null, true, null);
     }
 }
 
-function startNativeTrainFollowPicker($chatId, array $trip): void
+function startNativeTrainFollowPicker($chatId, array $trip, ?array $mute = null): void
 {
     $db = initDatabase();
     $data = followPickerData($db, $trip);
-    setUserState($chatId, 'EDIT_TRAIN_FOLLOWS', $data + ['nonce'=>bin2hex(random_bytes(4)), 'page'=>0]);
+    setUserState($chatId, 'EDIT_TRAIN_FOLLOWS', $data + ['nonce'=>bin2hex(random_bytes(4)), 'page'=>0, 'mute_button'=>$mute]);
     renderNativeTrainFollowPicker($chatId);
 }
 
@@ -264,6 +267,9 @@ function renderNativeTrainFollowPicker($chatId, ?int $messageId = null): void
     $rows[] = [['text'=>'همهٔ قطارها', 'callback_data'=>$prefix.'all'], ['text'=>'خاموش کردن هشدار', 'callback_data'=>$prefix.'none']];
     $rows[] = [['text'=>'فیلترهای سفر', 'callback_data'=>'trip_settings_' . $draft['trip_id']]];
     $rows[] = [tripAlertModeButton($trip)];
+    if (!empty($draft['mute_button'])) {
+        $rows[] = [$draft['mute_button']];
+    }
     $rows[] = [['text'=>'مدیریت هشدارهای سفرها', 'callback_data'=>'train_follow_trips']];
     $rows[] = [['text'=>'ثبت انتخاب‌ها', 'callback_data'=>$prefix.'save'], ['text'=>'انصراف', 'callback_data'=>$prefix.'cancel']];
     if ($messageId !== null) {

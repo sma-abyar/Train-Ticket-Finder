@@ -20,6 +20,11 @@ if ($argv[1] === 'seed') {
     $list=$db->lastInsertRowID();
     $db->exec("INSERT INTO traveler_list_members(list_id,traveler_id) VALUES($list,$person)");
     file_put_contents(__DIR__.'/summary-id',(string)$id);
+} elseif ($argv[1] === 'menu') {
+    if (!in_array(['text'=>'تنظیمات ربات'],array_merge(...getMainMenuKeyboard('987')['keyboard']),true)) {
+        throw new RuntimeException('Settings are missing from the bot menu.');
+    }
+    showTripMessageSettings('987');
 } elseif ($argv[1] === 'poll') {
     processSingleUserTrip('987',(int)file_get_contents(__DIR__.'/summary-id'));
 } else {
@@ -37,7 +42,8 @@ $id = (int)file_get_contents($temp.'/summary-id');
 $db = new SQLite3($temp.'/users.db');
 $summaryMessage = static fn()=>(int)$db->querySingle('SELECT message_id FROM trip_summaries WHERE trip_id='.$id);
 $events = static fn($requests,$method)=>array_values(array_filter($requests,static fn($r)=>$r['path']==='/botTEST/'.$method));
-$actions = static fn($request)=>array_column(array_merge(...json_decode($request['payload']['reply_markup'],true)['inline_keyboard']),'callback_data');
+$keyboard = static fn($request)=>json_decode($request['payload']['reply_markup'],true)['inline_keyboard'];
+$actions = static fn($request)=>array_column(array_merge(...$keyboard($request)),'callback_data');
 $inventory = static function(array $seats) use($temp) {
     $tickets=[];
     foreach($seats as $number=>$capacity) {
@@ -52,19 +58,55 @@ $sent = $events($requests,'sendMessage');
 verify(count($sent)===1 && count($events($requests,'editMessageText'))===0,'Two openings produce one summary including settings');
 $picks = array_values(array_filter($actions($sent[0]),static fn($v)=>str_contains($v,':pick:')));
 verify(count($picks)===2 && $summaryMessage()>0,'Both trains are selectable from the stored Telegram message');
+verify(!array_filter($actions($sent[0]),static fn($action)=>str_starts_with($action,'trich:') || $action==="ts:$id:detail"),
+    'The overview keeps format and delivery mode out of the trip keyboard');
 $firstId = $summaryMessage();
 $requests = $runSummary(['tap',$firstId,$picks[1]]);
 $edits = $events($requests,'editMessageText');
 verify(count($edits)===1 && !$events($requests,'sendMessage'),'Choosing a train edits the same message');
 $book = array_values(array_filter($actions($edits[0]),static fn($v)=>str_contains($v,':book:')))[0];
 verify(str_contains($edits[0]['payload']['reply_markup'],'family'),'Owned passenger lists appear for the selected train');
-$buttons = array_merge(...json_decode($edits[0]['payload']['reply_markup'],true)['inline_keyboard']);
+$rows = $keyboard($edits[0]);
+verify(count($rows)===3 && $rows[0][0]['callback_data']===$book && isset($rows[0][1]['url'])
+    && array_column($rows[1],'text')===['قطار قبلی','همهٔ قطارها']
+    && array_column($rows[2],'text')===['لیست‌های مسافر','تنظیم هشدار'],
+    'One compatible list, navigation and alert management fit in three rows');
+$buttons = array_merge(...$rows);
 $groupButton = array_values(array_filter($buttons,static fn($button)=>isset($button['web_app'])))[0];
 parse_str(parse_url($groupButton['web_app']['url'],PHP_URL_QUERY),$groupQuery);
 $groupTicket = $db->prepare('SELECT ticket_id FROM ticket_reservation_callbacks WHERE token=:token AND chat_id=\'987\' AND list_id=0');
 $groupTicket->bindValue(':token',$groupQuery['ticket'],SQLITE3_TEXT);
 verify($groupQuery['section']==='lists' && $groupTicket->execute()->fetchArray(SQLITE3_ASSOC)['ticket_id']==='stock-189',
     'The summary opens group booking for the selected ticket in the passenger Mini App');
+$alerts = $events($runSummary(['tap',$firstId,$rows[2][1]['callback_data']]),'sendMessage');
+verify(count($alerts)===1 && in_array("ts:$id:detail",$actions($alerts[0]),true)
+    && count(array_filter($actions($alerts[0]),static fn($action)=>str_starts_with($action,"train_mute_{$id}_")))===1,
+    'The settings entry exposes both trip-wide delivery mode and the current train mute control');
+
+$person = $db->querySingle("SELECT id FROM travelers WHERE chat_id='987'");
+$newLists = [];
+for ($i = 0; $i < 7; $i++) {
+    $db->exec("INSERT INTO traveler_lists(chat_id,name) VALUES('987','extra-$i')");
+    $newLists[] = $list = $db->lastInsertRowID();
+    $db->exec("INSERT INTO traveler_list_members(list_id,traveler_id) VALUES($list,$person)");
+}
+$edits = $events($runSummary(['poll']),'editMessageText');
+$compact = $keyboard($edits[0]);
+verify(count($compact)===3 && $compact[0][0]['text']==='رزرو با لیست' && count($compact[2])===1,
+    'Multiple eligible lists collapse into one entry with no duplicate list button');
+$db->exec("UPDATE traveler_lists SET name='renamed' WHERE id=".$newLists[0]);
+$edits = $events($runSummary(['tap',$firstId,$compact[0][0]['callback_data']]),'editMessageText');
+$listActions = $actions($edits[0]);
+$listNext = array_values(array_filter($listActions,static fn($action)=>str_contains($action,':listpage:')))[0];
+verify(count(array_filter($listActions,static fn($action)=>str_contains($action,':book:')))===6,
+    'The list picker opens on the same message and keeps longer lists paginated');
+$nextLists = $events($runSummary(['tap',$firstId,$listNext]),'editMessageText');
+verify(count(array_filter($actions($nextLists[0]),static fn($action)=>str_contains($action,':book:')))===2
+    && (str_contains($edits[0]['payload']['reply_markup'],'renamed') || str_contains($nextLists[0]['payload']['reply_markup'],'renamed')),
+    'The list picker reads the current lists and can reach the remaining entries');
+$db->exec("DELETE FROM traveler_list_members WHERE list_id IN (".implode(',',$newLists).")");
+$db->exec("DELETE FROM traveler_lists WHERE id IN (".implode(',',$newLists).")");
+$runSummary(['tap',$firstId,$picks[1]]);
 $inventory([188=>4,189=>3,190=>4]);
 $requests = $runSummary(['poll']);
 $edits = $events($requests,'editMessageText');
@@ -79,6 +121,8 @@ verify(count($events($requests,'sendMessage'))===1 && str_contains($events($requ
 $requests=$runSummary(['tap',$firstId,"ts:$id:back"]);
 $edits=$events($requests,'editMessageText');
 verify(count($edits)===1 && array_filter($actions($edits[0]),static fn($v)=>str_contains($v,':book:')),'Single remaining train exposes list booking directly');
+verify(count($keyboard($edits[0]))===2 && !in_array("ts:$id:back",$actions($edits[0]),true),
+    'An only train has no train navigation row');
 $singleBook = array_values(array_filter($actions($edits[0]),static fn($v)=>str_contains($v,':book:')))[0];
 $requests=$runSummary(['tap',$firstId,$singleBook]);
 verify(count(array_filter($requests,static fn($r)=>$r['path']==='/train/reservation/ticket-1/0'))===1
