@@ -35,6 +35,7 @@ try {
     chdir(__DIR__);
     define('TRAIN_TICKET_BOT_LIBRARY_ONLY', true);
     require __DIR__ . '/bot.php';
+    if (botIsBale()) { throw new RuntimeException('این مینی‌اپ برای نصب تلگرام است.', 404); }
     require_once __DIR__ . '/telegram_webapp_auth.php';
     $chatId = telegramWebAppUser($body['init_data'], $GLOBALS['botToken']);
     $db = initDatabase();

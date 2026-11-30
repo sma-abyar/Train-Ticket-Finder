@@ -10,7 +10,7 @@ try {
     $has=static fn(string $table)=>(bool)followSql($db,'SELECT 1 FROM sqlite_master WHERE type=\'table\' AND name=:name',[':name'=>$table])->fetchArray(SQLITE3_NUM);
     $worker=$has('ticket_worker_status')?$db->querySingle('SELECT * FROM ticket_worker_status WHERE id=1',true):null;
     $summary=['server_time'=>(new DateTimeImmutable('now',new DateTimeZone('Asia/Tehran')))->format(DATE_ATOM),
-        'database_exists'=>true,'worker'=>$worker ?: null,'cron'=>ticketWorkerHealth(),'approved_users'=>(int)$db->querySingle('SELECT COUNT(*) FROM users WHERE approved=1'),
+        'database_exists'=>true,'worker'=>$worker ?: null,'cron'=>ticketWorkerHealth(),'approved_users'=>count(getApprovedUsers($db)),
         'active_trips'=>0,'enabled_approved_trips'=>0,
         'last_poll_at'=>$has('ticket_poll_status')?$db->querySingle('SELECT MAX(checked_at) FROM ticket_poll_status'):null,
         'last_telegram_acceptance_at'=>$has('telegram_ticket_delivery')?$db->querySingle('SELECT MAX(last_success_at) FROM telegram_ticket_delivery'):null,
@@ -19,9 +19,10 @@ try {
         $errors=$db->query('SELECT error_code,COUNT(*) AS affected_trains,MAX(last_attempt_at) AS last_attempt_at FROM telegram_ticket_delivery WHERE error_code<>0 GROUP BY error_code');
         while($row=$errors->fetchArray(SQLITE3_ASSOC))$summary['delivery_errors'][]=$row;
     }
-    $rows=$db->query('SELECT t.*,COALESCE(u.approved,0) AS approved FROM user_trips t LEFT JOIN users u ON t.chat_id=u.chat_id');
+    $rows=$db->query('SELECT * FROM user_trips');
     $args=getopt('', ['trip:']);$target=isset($args['trip'])?(int)$args['trip']:null;$detail=null;
     while ($trip=$rows->fetchArray(SQLITE3_ASSOC)) {
+        $trip['approved']=isUserApproved($trip['chat_id'],$db);
         if (!isTripExpired($trip['date'])) {$summary['active_trips']++;if($trip['approved'] && tripFollowMode($trip)!=='none')$summary['enabled_approved_trips']++;}
         if ($target!==null && (int)$trip['id']===$target) {
             $catalog=loadTrainCatalog($db,$trip);

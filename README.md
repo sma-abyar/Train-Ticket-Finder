@@ -1,11 +1,11 @@
 # Train Ticket Finder Bot
 
-This project is a **Telegram bot** designed to manage train ticket notifications. It allows users to input origin, destination, and departure date, then fetches available train tickets using the Railway API.
+Train Ticket Finder checks train availability and sends notifications through Telegram or Bale. Both platforms use the same source and upload package.
 
 ## Features
 
 - **Admin Notifications**: Notify admins when new train tickets are available.
-- **User-Friendly Interface**: Users can easily input search parameters via Telegram.
+- **Trip setup**: Users enter their route and date in chat or through their platform's route picker.
 - **SQLite Integration**: Stores user data and search queries.
 - **Dynamic Headers**: Makes API requests with dynamic headers for improved compatibility.
 
@@ -13,7 +13,7 @@ This project is a **Telegram bot** designed to manage train ticket notifications
 
 - **PHP**: Core language for bot logic.
 - **SQLite**: Lightweight database to store user data and search queries.
-- **Telegram Bot API**: Direct interaction with Telegram's API without additional libraries.
+- **Telegram and Bale Bot APIs**: Direct interaction without additional libraries.
 - **Railway API**: Fetches train ticket data.
 
 ## Installation
@@ -28,6 +28,7 @@ This project is a **Telegram bot** designed to manage train ticket notifications
    Create a `.env` file in the root directory:
    ```env
    BOT_TOKEN=your_telegram_bot_token
+   BOT_PLATFORM=telegram
    ADMIN_CHAT_ID=your_admin_chat_id
    URL=https://ghasedak24.com/train/search_ajax
    DB_PATH=path_to_your_database_here
@@ -42,13 +43,18 @@ This project is a **Telegram bot** designed to manage train ticket notifications
    php bot.php
    ```
 
-   `bot.php` handles incoming Telegram webhook updates. For scheduled ticket
+   `bot.php` handles incoming webhook updates. For scheduled ticket
    checks, run the worker described below.
 
-## Scheduled ticket checks (Telegram)
+## Telegram and Bale on one host
 
-The Telegram version is maintained on `main`; the Bale version is on `bale`.
-Run the Telegram worker from cron at your existing checking interval. For example,
+Extract the same upload ZIP into each existing deployment directory. Keep each installation's bot token, webhook URL, and SQLite files. Use `BOT_PLATFORM=bale` in the Bale directory's `.env`. Telegram is the default and keeps admin approval and optional Rich messages. Bale registers users on first contact and sends plain summaries.
+
+Bale uses its route and date picker plus chat controls for travel preferences, passengers, booking and alerts. Set `BALE_ROUTE_URL` to the HTTPS address of the included `bale-route.html` if you host the picker yourself. Keep `train_cities.json` alongside it. To retain the legacy Bale denylist, set `BALE_BANNED_USER_IDS` to its comma-separated numeric IDs.
+
+## Scheduled ticket checks
+
+Run the worker from each installation's directory on its existing cron schedule. For example,
 to check once a minute (adjust the PHP executable and project path for your server):
 
 ```cron

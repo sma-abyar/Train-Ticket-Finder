@@ -58,6 +58,44 @@ function loadEnv($filePath)
 // Load .env file
 loadEnv(__DIR__ . '/.env');
 
+function botPlatform(): string
+{
+    $platform = strtolower(trim((string)($_ENV['BOT_PLATFORM'] ?? 'telegram')));
+    if (!in_array($platform,['telegram','bale'],true)) {
+        throw new RuntimeException('BOT_PLATFORM must be telegram or bale.');
+    }
+    return $platform;
+}
+
+function botIsBale(): bool
+{
+    return botPlatform() === 'bale';
+}
+
+function botApiUrl(string $method = ''): string
+{
+    $host = botIsBale() ? 'https://tapi.bale.ai' : 'https://api.telegram.org';
+    return $host.'/bot'.$GLOBALS['botToken'].'/'.$method;
+}
+
+function routeWebAppUrl(): string
+{
+    $storage = 'https://botstorage.s3.ir-thr-at1.arvanstorage.ir/';
+    if (!botIsBale()) { return $storage.'telegram-route.html'; }
+    return trim((string)($_ENV['BALE_ROUTE_URL'] ?? '')) ?: $storage.'bale-route.html';
+}
+
+function isBaleUserBanned(string $chat): bool
+{
+    if (!botIsBale()) { return false; }
+    $configured = $_ENV['BALE_BANNED_USER_IDS'] ?? '';
+    $ids = is_array($configured) ? array_map('strval',$configured)
+        : preg_split('/[\s,]+/',(string)$configured,-1,PREG_SPLIT_NO_EMPTY);
+    return in_array($chat,$ids,true);
+}
+
+botPlatform();
+
 // Use .env values
 $GLOBALS['botToken'] = $_ENV['BOT_TOKEN'];
 $adminChatId = $_ENV['ADMIN_CHAT_ID'];
@@ -274,9 +312,14 @@ function getUserTrips($chat_id)
 // register new user
 function registerUser($chat_id, $username)
 {
+    if (botIsBale()) {
+        followSql(initDatabase(),'INSERT OR IGNORE INTO users (chat_id,approved) VALUES (:chat,1)',
+            [':chat'=>(string)$chat_id]);
+        return;
+    }
     if (!isUserApproved($chat_id)) {
         $db = initDatabase();
-        $stmt = $db->prepare("INSERT OR IGNORE INTO users (chat_id) VALUES (:chat_id)");
+        $stmt = $db->prepare("INSERT OR IGNORE INTO users (chat_id,approved) VALUES (:chat_id,0)");
         $stmt->bindValue(':chat_id', $chat_id, SQLITE3_TEXT);
         $stmt->execute();
 
@@ -295,13 +338,11 @@ function registerUser($chat_id, $username)
     }
 }
 
-function isUserApproved($chat_id)
+function isUserApproved($chat_id, ?SQLite3 $db = null): bool
 {
-    $db = initDatabase();
-    $stmt = $db->prepare("SELECT COUNT(*) as count FROM users WHERE chat_id = :chat_id AND approved = 1");
-    $stmt->bindValue(':chat_id', $chat_id, SQLITE3_TEXT);
-    $result = $stmt->execute()->fetchArray(SQLITE3_ASSOC);
-    return $result['count'] > 0;
+    if (isBaleUserBanned((string)$chat_id)) { return false; }
+    return (bool)followSql($db ?? initDatabase(),'SELECT 1 FROM users WHERE chat_id=:chat AND (approved=1 OR :bale=1)',
+        [':chat'=>(string)$chat_id,':bale'=>(int)botIsBale()])->fetchArray(SQLITE3_NUM);
 }
 
 
@@ -324,13 +365,13 @@ function approveUser($chat_id)
 }
 
 // Get a list of approved users
-function getApprovedUsers()
+function getApprovedUsers(?SQLite3 $db = null): array
 {
-    $db = initDatabase();
-    $result = $db->query("SELECT chat_id FROM users WHERE approved = 1");
+    $db ??= initDatabase();
+    $result = followSql($db,'SELECT chat_id FROM users WHERE approved=1 OR :bale=1',[':bale'=>(int)botIsBale()]);
     $users = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
-        $users[] = $row['chat_id'];
+        if (!isBaleUserBanned((string)$row['chat_id'])) { $users[] = $row['chat_id']; }
     }
     return $users;
 }
@@ -340,12 +381,12 @@ function fetchTicketsForAllUsers()
 {
     cleanupExpiredTrips();
     $db = initDatabase();
-    $result = $db->query("SELECT t.* FROM user_trips t LEFT JOIN ticket_trip_runs r ON r.trip_id=t.id
-        WHERE t.follow_mode != 'none' AND t.chat_id IN (SELECT chat_id FROM users WHERE approved = 1)
-        ORDER BY COALESCE(r.started_at,0),t.id");
+    $result = followSql($db,"SELECT t.* FROM user_trips t LEFT JOIN ticket_trip_runs r ON r.trip_id=t.id
+        WHERE t.follow_mode != 'none' AND t.chat_id IN (SELECT chat_id FROM users WHERE approved=1 OR :bale=1)
+        ORDER BY COALESCE(r.started_at,0),t.id",[':bale'=>(int)botIsBale()]);
     $trips = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
-        $trips[] = $row;
+        if (!isBaleUserBanned((string)$row['chat_id'])) { $trips[] = $row; }
     }
     $result->finalize();
     $db->close();
@@ -383,10 +424,12 @@ function sendDeferredTicketFooters(array $trips): void
 
 function ticketTripSendAllowed(SQLite3 $db,array $trip): bool
 {
-    if(isTripExpired($trip['date'])){return false;}
+    if(isTripExpired($trip['date']) || isBaleUserBanned((string)$trip['chat_id'])){return false;}
     return (bool)followSql($db,"SELECT 1 FROM user_trips t JOIN users u ON u.chat_id=t.chat_id
-        WHERE t.id=:id AND t.chat_id=:chat AND t.follow_revision=:revision AND t.follow_mode!='none' AND u.approved=1",[
-        ':id'=>(int)$trip['id'],':chat'=>(string)$trip['chat_id'],':revision'=>(int)($trip['follow_revision']??0)])->fetchArray(SQLITE3_NUM);
+        WHERE t.id=:id AND t.chat_id=:chat AND t.follow_revision=:revision AND t.follow_mode!='none'
+            AND (u.approved=1 OR :bale=1)",[
+        ':id'=>(int)$trip['id'],':chat'=>(string)$trip['chat_id'],':revision'=>(int)($trip['follow_revision']??0),
+        ':bale'=>(int)botIsBale()])->fetchArray(SQLITE3_NUM);
 }
 
 function processTicketTripSafely(array $trip,TicketSearchBatch $batch,?callable $deferFooter=null): void
@@ -408,7 +451,7 @@ function cleanupExpiredTrips(?string $chat_id = null): void
     $db = initDatabase();
     try {
         $cleanup = new ExpiredTripCleanup($db, static function ($chatId, $message) {
-            return sendMessage($chatId, $message);
+            return isBaleUserBanned((string)$chatId) || sendMessage($chatId, $message);
         });
         $cleanup->run($chat_id);
     } finally {
@@ -666,8 +709,7 @@ function toEnglishNumbers($string)
 
 function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $parseMode = 'Markdown', array $context = [], ?array &$outcome = null, ?int $editId = null, ?string $richHtml = null)
 {
-    $botToken = $GLOBALS['botToken'];
-    $url = "https://api.telegram.org/bot$botToken/";
+    $url = botApiUrl();
 
     if ($isPersian) {
         $text = toPersianNumbers($text);
@@ -685,7 +727,7 @@ function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $p
     if ($replyMarkup) {
         $postData['reply_markup'] = json_encode($replyMarkup);
     }
-    if ($richHtml !== null) {
+    if ($richHtml !== null && !botIsBale()) {
         unset($postData['text'], $postData['parse_mode']);
         $postData['rich_message'] = json_encode(['html'=>$richHtml], JSON_THROW_ON_ERROR);
     }
@@ -732,6 +774,15 @@ function getUsernameFromMessage($message)
 // Add the REMOVE_TRIP state to the state handling logic
 if (!defined('TRAIN_TICKET_BOT_LIBRARY_ONLY') || !TRAIN_TICKET_BOT_LIBRARY_ONLY) {
 $update = json_decode(file_get_contents('php://input'), true);
+if (botIsBale()) {
+    $actor = (string)($update['callback_query']['from']['id'] ?? $update['message']['from']['id']
+        ?? $update['inline_query']['from']['id'] ?? $update['message']['chat']['id'] ?? '');
+    $chat = (string)($update['callback_query']['message']['chat']['id'] ?? $update['message']['chat']['id'] ?? '');
+    if (isBaleUserBanned($actor) || isBaleUserBanned($chat)) { return; }
+    if ($actor === $chat && preg_match('/^[1-9][0-9]*$/D',$chat) && !isUserApproved($chat)) {
+        registerUser($chat,'');
+    }
+}
 if (isset($update['message']['web_app_data'])) {
     $chat_id = $update['message']['chat']['id'];
     $webAppData = json_decode($update['message']['web_app_data']['data'], true);
@@ -1369,7 +1420,7 @@ function handleSetTripCommand($chat_id)
                 ['text' => 'جستجوی مسیر', 'switch_inline_query_current_chat' => '']
             ],
             [
-                ['text' => 'لیست کامل همه‌ی شهرها', 'web_app' => ['url' => 'https://botstorage.s3.ir-thr-at1.arvanstorage.ir/telegram-route.html']]
+                ['text' => 'لیست کامل همه‌ی شهرها', 'web_app' => ['url' => routeWebAppUrl()]]
             ]
         ]
     ];
@@ -2635,7 +2686,7 @@ function clearReservationSession($chat_id)
 
 function answerCallbackQuery($callback_query_id, $text, $show_alert = false)
 {
-    $url = 'https://api.telegram.org/bot' . $GLOBALS['botToken'] . '/answerCallbackQuery';
+    $url = botApiUrl('answerCallbackQuery');
 
     $postData = [
         'callback_query_id' => $callback_query_id,
@@ -2660,8 +2711,7 @@ function answerCallbackQuery($callback_query_id, $text, $show_alert = false)
 // برای راحتی کار، یک تابع هم برای آپدیت پیام‌های قبلی می‌سازیم
 function editMessage($chat_id, $message_id, $text, $reply_markup = null, $isPersian = true, $parseMode = 'Markdown')
 {
-    $botToken = $GLOBALS['botToken'];
-    $url = "https://api.telegram.org/bot$botToken/editMessageText";
+    $url = botApiUrl('editMessageText');
 
     if ($isPersian) {
         $text = toPersianNumbers($text);
@@ -2758,11 +2808,12 @@ function removeTravelerList($chat_id, $list_id)
 function getMainMenuKeyboard($chat_id)
 {
     $keyboard = [
-        [['text' => 'تنظیم سفر', 'web_app' => ['url' => 'https://botstorage.s3.ir-thr-at1.arvanstorage.ir/telegram-route.html']], ['text' => 'نمایش سفرها']],
+        [['text' => 'تنظیم سفر', 'web_app' => ['url' => routeWebAppUrl()]], ['text' => 'نمایش سفرها']],
         [['text'=>'مدیریت هشدارها']],
         [['text' => 'مسافران سابق'], ['text' => 'لیست‌های مسافران']],
-        [['text' => 'اطلاعات شخصی'], ['text' => 'تنظیمات ربات']]
+        [['text' => 'اطلاعات شخصی']]
     ];
+    if (!botIsBale()) { $keyboard[3][] = ['text'=>'تنظیمات ربات']; }
 
     if (trainMiniAppUrl() !== null) {
         // Inline launchers provide signed initData; reply-keyboard web apps do not.
@@ -2956,8 +3007,7 @@ function handleInlineQuery($inlineQuery)
         'cache_time' => 5000
     ];
 
-    $botToken = $GLOBALS['botToken'];
-    $url = "https://api.telegram.org/bot$botToken/answerInlineQuery";
+    $url = botApiUrl('answerInlineQuery');
 
     // استفاده از cURL برای ارسال درخواست به صورت POST
     $ch = curl_init($url);

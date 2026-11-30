@@ -35,7 +35,7 @@ function followPickerData(SQLite3 $db, array $trip, bool $refresh = false): arra
     $first = $catalog['tickets'][0] ?? [];
     $routeTitle = isset($first['from_title'], $first['to_title']) ? $first['from_title'] . ' به ' . $first['to_title'] : $trip['route'];
     $options = trainFollowOptions($trip, $catalog);
-    $approved = (bool)followSql($db,'SELECT 1 FROM users WHERE chat_id=:chat AND approved=1',[':chat'=>(string)$trip['chat_id']])->fetchArray(SQLITE3_NUM);
+    $approved = isUserApproved($trip['chat_id'],$db);
     $tickets = [];
     foreach ($catalog['tickets'] ?? [] as $ticket) { $tickets[trainFollowKey($ticket)] = $ticket; }
     $deliveries = [];
@@ -69,6 +69,7 @@ function followPickerData(SQLite3 $db, array $trip, bool $refresh = false): arra
 
 function trainMiniAppUrl(string $view = 'create', ?int $tripId = null): ?string
 {
+    if (botIsBale()) { return null; }
     $base = trim((string) ($_ENV['MINI_APP_URL'] ?? ''));
     if ($base === '') {
         $legacy = trim((string) ($_ENV['ALERTS_WEB_APP_URL'] ?? ''));

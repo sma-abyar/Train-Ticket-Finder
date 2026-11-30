@@ -48,13 +48,16 @@ try {
     // mock HTTP scenarios fast without adding a production bypass setting.
     file_put_contents($temp.'/telegram_delivery.php',str_replace(['CHAT_INTERVAL = 1.05','GLOBAL_INTERVAL = 0.04'],['CHAT_INTERVAL = 0.0','GLOBAL_INTERVAL = 0.0'],file_get_contents($root.'/telegram_delivery.php')));
     // Replace service origins only in the test copy; no real bookings or messages.
-    file_put_contents($temp . '/bot.php', str_replace(['https://api.telegram.org', 'https://ghasedak24.com'], $base, file_get_contents($root . '/bot.php')));
+    file_put_contents($temp . '/bot.php', str_replace(
+        ['https://api.telegram.org', 'https://tapi.bale.ai', 'https://ghasedak24.com'],
+        [$base, $base.'/bale', $base], file_get_contents($root . '/bot.php')));
     file_put_contents($temp . '/.env', "BOT_TOKEN=TEST\nADMIN_CHAT_ID=999\nURL=$base/search\nDB_PATH=$temp/users.db\nHEADERS={}\n");
     file_put_contents($temp . '/router.php', <<<'PHP'
 <?php
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($path === '/telegram-alerts.php') { require __DIR__ . '/telegram-alerts.php'; return; }
 if ($path === '/telegram-app.php') { require __DIR__ . '/telegram-app.php'; return; }
+if ($path === '/bot.php') { require __DIR__ . '/bot.php'; return; }
 if ($path === '/ticket-worker-health.php') { require __DIR__.'/ticket-worker-health.php'; return; }
 if ($path === '/cron_probe.php' || $path === '/ticket-cron-probe-result.php') { require __DIR__.$path; return; }
 if (in_array($path,['/check_tickets.php','/runFetchTickets.php','/send_queue.php'],true)) { require __DIR__.$path; return; }
@@ -64,6 +67,7 @@ if (strpos($_SERVER['CONTENT_TYPE'] ?? '', 'application/json') === 0) {
     $payload = json_decode(file_get_contents('php://input'), true);
 }
 file_put_contents(__DIR__ . '/requests.jsonl', json_encode(['path' => $path, 'payload' => $payload]) . "\n", FILE_APPEND | LOCK_EX);
+if (str_starts_with($path, '/bale/botTEST/')) { $path = substr($path,strlen('/bale')); }
 header('Content-Type: application/json');
 if ($path === '/search') {
     if (is_file(__DIR__ . '/override-search.json')) {
@@ -999,6 +1003,7 @@ PHP);
     echo "PASS Follow selection: full catalog, signed mini app API, quiet steady states, reopening, edits and pause\n";
     echo "PASS Default all, per-message mute/restore, future trains, trip footer and menu controls\n";
     require __DIR__.'/trip_summary_integration.php';
+    require __DIR__.'/bale_integration.php';
 } finally {
     if (isset($db) && $db instanceof SQLite3) { try { $db->close(); } catch (Throwable $ignored) {} }
     if (is_resource($appServer)) { proc_terminate($appServer); proc_close($appServer); }

@@ -9,12 +9,17 @@ function tripAlertModeButton(array $trip): array
 
 function usePlainTripMessages($chat): void
 {
+    if (botIsBale()) {
+        sendMessage($chat,'پیام‌های سفر در بله با قالب معمولی نمایش داده می‌شوند.',null,true,null);
+        return;
+    }
     followSql(initDatabase(), 'DELETE FROM trip_message_formats WHERE chat_id=:chat', [':chat'=>(string)$chat]);
     sendMessage($chat,'قالب معمولی فعال شد. خلاصهٔ سفرها در بررسی بعدی با همین قالب نمایش داده می‌شود.',null,true,null);
 }
 
 function tripMessagesAreRich(SQLite3 $db, $chat): bool
 {
+    if (botIsBale()) { return false; }
     $format = followSql($db,'SELECT confirmed FROM trip_message_formats WHERE chat_id=:chat',
         [':chat'=>(string)$chat])->fetchArray(SQLITE3_ASSOC);
     return !empty($format['confirmed']);
@@ -22,6 +27,10 @@ function tripMessagesAreRich(SQLite3 $db, $chat): bool
 
 function showTripMessageSettings($chat, ?int $message = null): void
 {
+    if (botIsBale()) {
+        usePlainTripMessages($chat);
+        return;
+    }
     if (!isUserApproved($chat)) {
         sendMessage($chat,'تنظیمات پس از تأیید حساب در دسترس است.',null,true,null);
         return;
@@ -38,6 +47,10 @@ function handleTripFormatCallback(array $query): void
 {
     $chat = (string)$query['message']['chat']['id'];
     $queryId = $query['id'];
+    if (botIsBale()) {
+        answerCallbackQuery($queryId,'پیام‌های سفر در بله با قالب معمولی نمایش داده می‌شوند.');
+        return;
+    }
     if ((string)($query['from']['id'] ?? '') !== $chat || !isUserApproved($chat)) {
         answerCallbackQuery($queryId,'این تنظیم برای گفت‌وگوی شخصی شماست.',true);
         return;
