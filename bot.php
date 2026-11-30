@@ -1,5 +1,16 @@
 <?php
 
+require_once __DIR__ . '/ticket_search.php';
+require_once __DIR__ . '/expired_trips.php';
+require_once __DIR__ . '/trip_preferences.php';
+require_once __DIR__ . '/trip_filter_ui.php';
+require_once __DIR__ . '/train_follow_bot.php';
+require_once __DIR__ . '/trip_summary.php';
+require_once __DIR__ . '/telegram_delivery.php';
+require_once __DIR__ . '/traveler_list_storage.php';
+require_once __DIR__ . '/notification_diagnostics.php';
+require_once __DIR__ . '/broadcast_queue.php';
+
 // env file loader
 function loadEnv($filePath)
 {
@@ -47,6 +58,44 @@ function loadEnv($filePath)
 // Load .env file
 loadEnv(__DIR__ . '/.env');
 
+function botPlatform(): string
+{
+    $platform = strtolower(trim((string)($_ENV['BOT_PLATFORM'] ?? 'telegram')));
+    if (!in_array($platform,['telegram','bale'],true)) {
+        throw new RuntimeException('BOT_PLATFORM must be telegram or bale.');
+    }
+    return $platform;
+}
+
+function botIsBale(): bool
+{
+    return botPlatform() === 'bale';
+}
+
+function botApiUrl(string $method = ''): string
+{
+    $host = botIsBale() ? 'https://tapi.bale.ai' : 'https://api.telegram.org';
+    return $host.'/bot'.$GLOBALS['botToken'].'/'.$method;
+}
+
+function routeWebAppUrl(): string
+{
+    $storage = 'https://botstorage.s3.ir-thr-at1.arvanstorage.ir/';
+    if (!botIsBale()) { return $storage.'telegram-route.html'; }
+    return trim((string)($_ENV['BALE_ROUTE_URL'] ?? '')) ?: $storage.'bale-route.html';
+}
+
+function isBaleUserBanned(string $chat): bool
+{
+    if (!botIsBale()) { return false; }
+    $configured = $_ENV['BALE_BANNED_USER_IDS'] ?? '';
+    $ids = is_array($configured) ? array_map('strval',$configured)
+        : preg_split('/[\s,]+/',(string)$configured,-1,PREG_SPLIT_NO_EMPTY);
+    return in_array($chat,$ids,true);
+}
+
+botPlatform();
+
 // Use .env values
 $GLOBALS['botToken'] = $_ENV['BOT_TOKEN'];
 $adminChatId = $_ENV['ADMIN_CHAT_ID'];
@@ -77,8 +126,6 @@ if (is_array($jsonHeaders)) {
         throw new Exception("خطا در پردازش JSON برای HEADERS.");
     }
 }
-
-print_r($headers); // خروجی برای بررسی
 
 // Create and connect database
 function initDatabase()
@@ -112,6 +159,9 @@ function initDatabase()
         no_ticket_notif INTEGER,
         bad_data_notif INTEGER
     )");
+    ensureTripPreferencesSchema($db);
+    ensureTrainFollowTables($db);
+    ensureTelegramDeliveryTables($db);
 
     $db->exec("CREATE TABLE IF NOT EXISTS travelers (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,14 +217,7 @@ function initQueueDatabase()
     $db->busyTimeout(5000);
     $db->exec('PRAGMA journal_mode = WAL;');
 
-    // ساخت جدول صف پیام‌ها
-    $db->exec("CREATE TABLE IF NOT EXISTS message_queue (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        chat_id TEXT NOT NULL,
-        message TEXT NOT NULL,
-        sent INTEGER DEFAULT 0,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-    )");
+    ensureBroadcastQueueSchema($db);
 
     return $db;
 }
@@ -228,8 +271,8 @@ function clearUserState($chat_id)
 function saveUserTrip($chat_id, $data)
 {
     $db = initDatabase();
-    $stmt = $db->prepare("INSERT INTO user_trips (chat_id, route, date, return_date, count, type, coupe, filter, no_counting_notif, no_ticket_notif, bad_data_notif) 
-                          VALUES (:chat_id, :route, :date, :return_date, :count, :type, :coupe, :filter, :no_counting_notif, :no_ticket_notif, :bad_data_notif)");
+    $stmt = $db->prepare("INSERT INTO user_trips (chat_id, route, date, return_date, count, type, coupe, filter, no_counting_notif, no_ticket_notif, bad_data_notif, allow_partial_capacity, search_filters, follow_mode)
+                          VALUES (:chat_id, :route, :date, :return_date, :count, :type, :coupe, :filter, :no_counting_notif, :no_ticket_notif, :bad_data_notif, :allow_partial_capacity, :search_filters, :follow_mode)");
     $stmt->bindValue(':chat_id', $chat_id, SQLITE3_TEXT);
     $stmt->bindValue(':route', $data['route'], SQLITE3_TEXT);
     $stmt->bindValue(':date', $data['date'], SQLITE3_TEXT);
@@ -241,7 +284,13 @@ function saveUserTrip($chat_id, $data)
     $stmt->bindValue(':no_counting_notif', 0, SQLITE3_INTEGER);
     $stmt->bindValue(':no_ticket_notif', 0, SQLITE3_INTEGER);
     $stmt->bindValue(':bad_data_notif', 0, SQLITE3_INTEGER);
-    $stmt->execute();
+    $stmt->bindValue(':allow_partial_capacity', !empty($data['allow_partial_capacity']) ? 1 : 0, SQLITE3_INTEGER);
+    $stmt->bindValue(':search_filters', json_encode(tripFilters($data), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), SQLITE3_TEXT);
+    $stmt->bindValue(':follow_mode', tripFollowMode($data), SQLITE3_TEXT);
+    if (!$stmt->execute()) {
+        throw new RuntimeException($db->lastErrorMsg());
+    }
+    return $db->lastInsertRowID();
 }
 
 // Get user trips data
@@ -263,9 +312,14 @@ function getUserTrips($chat_id)
 // register new user
 function registerUser($chat_id, $username)
 {
+    if (botIsBale()) {
+        followSql(initDatabase(),'INSERT OR IGNORE INTO users (chat_id,approved) VALUES (:chat,1)',
+            [':chat'=>(string)$chat_id]);
+        return;
+    }
     if (!isUserApproved($chat_id)) {
         $db = initDatabase();
-        $stmt = $db->prepare("INSERT OR IGNORE INTO users (chat_id) VALUES (:chat_id)");
+        $stmt = $db->prepare("INSERT OR IGNORE INTO users (chat_id,approved) VALUES (:chat_id,0)");
         $stmt->bindValue(':chat_id', $chat_id, SQLITE3_TEXT);
         $stmt->execute();
 
@@ -284,13 +338,11 @@ function registerUser($chat_id, $username)
     }
 }
 
-function isUserApproved($chat_id)
+function isUserApproved($chat_id, ?SQLite3 $db = null): bool
 {
-    $db = initDatabase();
-    $stmt = $db->prepare("SELECT COUNT(*) as count FROM users WHERE chat_id = :chat_id AND approved = 1");
-    $stmt->bindValue(':chat_id', $chat_id, SQLITE3_TEXT);
-    $result = $stmt->execute()->fetchArray(SQLITE3_ASSOC);
-    return $result['count'] > 0;
+    if (isBaleUserBanned((string)$chat_id)) { return false; }
+    return (bool)followSql($db ?? initDatabase(),'SELECT 1 FROM users WHERE chat_id=:chat AND (approved=1 OR :bale=1)',
+        [':chat'=>(string)$chat_id,':bale'=>(int)botIsBale()])->fetchArray(SQLITE3_NUM);
 }
 
 
@@ -313,13 +365,13 @@ function approveUser($chat_id)
 }
 
 // Get a list of approved users
-function getApprovedUsers()
+function getApprovedUsers(?SQLite3 $db = null): array
 {
-    $db = initDatabase();
-    $result = $db->query("SELECT chat_id FROM users WHERE approved = 1");
+    $db ??= initDatabase();
+    $result = followSql($db,'SELECT chat_id FROM users WHERE approved=1 OR :bale=1',[':bale'=>(int)botIsBale()]);
     $users = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
-        $users[] = $row['chat_id'];
+        if (!isBaleUserBanned((string)$row['chat_id'])) { $users[] = $row['chat_id']; }
     }
     return $users;
 }
@@ -327,111 +379,287 @@ function getApprovedUsers()
 // Send request to get ticket for all users
 function fetchTicketsForAllUsers()
 {
+    cleanupExpiredTrips();
     $db = initDatabase();
-    $result = $db->query("SELECT * FROM user_trips WHERE chat_id IN (SELECT chat_id FROM users WHERE approved = 1)");
-
+    $result = followSql($db,"SELECT t.* FROM user_trips t LEFT JOIN ticket_trip_runs r ON r.trip_id=t.id
+        WHERE t.follow_mode != 'none' AND t.chat_id IN (SELECT chat_id FROM users WHERE approved=1 OR :bale=1)
+        ORDER BY COALESCE(r.started_at,0),t.id",[':bale'=>(int)botIsBale()]);
+    $trips = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
-        fetchTickets($row);
+        if (!isBaleUserBanned((string)$row['chat_id'])) { $trips[] = $row; }
     }
+    $result->finalize();
+    $db->close();
+
+    $batch = new TicketSearchBatch('requestTicketSearch');
+    $footers = [];
+    foreach ($trips as $trip) {
+        processTicketTripSafely($trip, $batch, static function(array $trip) use (&$footers) { $footers[(int)$trip['id']]=$trip; });
+    }
+    sendDeferredTicketFooters($footers);
 }
 
 // Send requset to get ticket for a user
 function processUserTrips($chat_id)
 {
+    cleanupExpiredTrips((string) $chat_id);
     $trips = getUserTrips($chat_id);
+    $batch = new TicketSearchBatch('requestTicketSearch');
+    $footers = [];
     foreach ($trips as $trip) {
-        fetchTickets($trip);
+        processTicketTripSafely($trip, $batch, static function(array $trip) use (&$footers) { $footers[(int)$trip['id']]=$trip; });
+    }
+    sendDeferredTicketFooters($footers);
+}
+
+function sendDeferredTicketFooters(array $trips): void
+{
+    if (!$trips) { return; }
+    $db=initDatabase();
+    foreach ($trips as $trip) {
+        try { if (ticketTripSendAllowed($db,$trip)) { sendTrainResultsFooter($trip); } }
+        catch(Throwable $error){error_log('Ticket footer failed for trip '.(int)$trip['id'].': '.get_class($error));}
     }
 }
 
-// Send request to get ticket for each user and tell them
-function fetchTickets($userTrip)
+function ticketTripSendAllowed(SQLite3 $db,array $trip): bool
+{
+    if(isTripExpired($trip['date']) || isBaleUserBanned((string)$trip['chat_id'])){return false;}
+    return (bool)followSql($db,"SELECT 1 FROM user_trips t JOIN users u ON u.chat_id=t.chat_id
+        WHERE t.id=:id AND t.chat_id=:chat AND t.follow_revision=:revision AND t.follow_mode!='none'
+            AND (u.approved=1 OR :bale=1)",[
+        ':id'=>(int)$trip['id'],':chat'=>(string)$trip['chat_id'],':revision'=>(int)($trip['follow_revision']??0),
+        ':bale'=>(int)botIsBale()])->fetchArray(SQLITE3_NUM);
+}
+
+function processTicketTripSafely(array $trip,TicketSearchBatch $batch,?callable $deferFooter=null): void
+{
+    $db=initDatabase();
+    $token=null;
+    try {
+        $token=claimTicketTripRun($db,(int)$trip['id']);if($token===null){return;}
+        fetchTickets($trip,$batch,$deferFooter,$token);
+        completeTicketTripRun($db,(int)$trip['id'],$token);
+    }catch(Throwable $error){
+        error_log('Ticket trip failed for trip '.(int)$trip['id'].': '.get_class($error));
+        try { if($token!==null){completeTicketTripRun($db,(int)$trip['id'],$token,get_class($error));} }catch(Throwable $ignored){}
+    }finally{$db->close();}
+}
+
+function cleanupExpiredTrips(?string $chat_id = null): void
+{
+    $db = initDatabase();
+    try {
+        $cleanup = new ExpiredTripCleanup($db, static function ($chatId, $message) {
+            return isBaleUserBanned((string)$chatId) || sendMessage($chatId, $message);
+        });
+        $cleanup->run($chat_id);
+    } finally {
+        $db->close();
+    }
+}
+
+// Raw upstream data can be shared; notification state and reservation buttons cannot.
+function requestTicketSearch(array $postFields, bool $updateCatalog = true)
 {
     global $url;
-    $postFields = [
-        'route' => $userTrip['route'],
-        'car_transport' => 0,
-        'date' => $userTrip['date'],
-        'return_date' => '',
-        'count' => $userTrip['count'],
-        'type' => $userTrip['type'],
-        'coupe' => $userTrip['coupe'],
-        'filter' => $userTrip['filter'],
-    ];
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($postFields));
     curl_setopt($ch, CURLOPT_HTTPHEADER, [
         "Content-Type: application/x-www-form-urlencoded; charset=UTF-8",
+        "Accept: application/json, text/javascript, */*; q=0.01",
         "Referer: https://ghasedak24.com/train-ticket",
         "X-Requested-With: XMLHttpRequest",
         "User-Agent: Mozilla/5.0"
     ]);
     $response = curl_exec($ch);
+    $httpStatus = (int)curl_getinfo($ch,CURLINFO_HTTP_CODE);
+    $curlError = curl_errno($ch);
     curl_close($ch);
-    $data = json_decode($response, true);
+    $data = is_string($response) && $httpStatus>=200 && $httpStatus<300 ? json_decode($response, true) : null;
+    $tickets = trainSearchTickets($data);
+    if ($tickets !== null && $updateCatalog) {
+        $db = initDatabase();
+        storeTrainCatalog($db, $postFields, $tickets);
+    } elseif ($tickets === null) {
+        error_log('Upstream train search unavailable for search ' . substr(trainCatalogKey($postFields), 0, 12) . ' http='.$httpStatus.' curl_errno='.$curlError);
+    }
+    return $data;
+}
+
+// Keep each user's existing messages, notification flags and reservation buttons.
+function fetchTickets($userTrip, ?TicketSearchBatch $batch = null, ?callable $deferFooter = null, ?string $runToken=null, ?int $checkedAt=null)
+{
+    // A check can cross midnight after the initial cleanup.
+    if (isTripExpired($userTrip['date'])) {
+        cleanupExpiredTrips((string) $userTrip['chat_id']);
+        return;
+    }
+    if (tripFollowMode($userTrip) === 'none') {
+        return;
+    }
+    $notificationDb = initDatabase();
+    if(!ticketTripSendAllowed($notificationDb,$userTrip)){return;}
+    $batch = $batch ?? new TicketSearchBatch('requestTicketSearch');
+    $data = $batch->get($userTrip);
+    // The trip may have been edited or paused while the provider was responding.
+    if (!ticketTripSendAllowed($notificationDb, $userTrip)) {
+        return;
+    }
+    if (empty($userTrip['detailed_alerts'])) {
+        publishTripSummary($notificationDb, $userTrip, trainSearchTickets($data), $checkedAt);
+        return;
+    }
+    $customSelection = in_array(tripFollowMode($userTrip), ['selected', 'except'], true);
+    $sentTicketCount = 0;
+    $followAlerts = new TrainFollowAlerts($notificationDb);
+    $eligibleCount = $failedCount = $suppressedCount = 0;
+    $travelerLists = null;
     $route_title = '';
-    if (isset($data['data']['status']) && $data['data']['status'] === 'success') {
-        $departure = $data['data']['data']['departure'];
+    $departure = trainSearchTickets($data);
+    if ($departure !== null) {
+        // A service may have several offers. Use its best matching offer both
+        // to track capacity and to build the message and its reservation link.
+        $offers = [];
+        $scores = [];
+        foreach ($departure as $offer) {
+            $key = trainFollowKey($offer);
+            $score = ticketMatchesLocalFilters($offer, $userTrip) ? ticketAvailableSeats($offer) : -1;
+            if (!isset($scores[$key]) || $score > $scores[$key]) {
+                $offers[$key] = $offer;
+                $scores[$key] = $score;
+            }
+        }
+        $departure = array_values($offers);
+        $followAlerts->observe($userTrip, $departure);
+        $closed = followSql($notificationDb, 'SELECT train_key,label FROM train_follow_delivery JOIN train_alert_inventory USING(trip_id,train_key)
+            WHERE trip_id=:id AND stage=0 AND pending=1', [':id'=>(int)$userTrip['id']]);
+        $closures = [];
+        while ($row = $closed->fetchArray(SQLITE3_ASSOC)) { $closures[] = $row; }
+        $closed->finalize();
+        foreach ($closures as $row) {
+            $key = $row['train_key'];
+            if (!ticketTripSendAllowed($notificationDb, $userTrip)) { return; }
+            $claim = $followAlerts->claim($userTrip, $key, true);
+            if ($claim === null) { continue; }
+            $reason = isset($offers[$key]) ? 'در آخرین بررسی، بلیتی مطابق شرایط سفر شما ندارد.' : 'در آخرین فهرست فروشنده دیده نشد.';
+            if (isset($offers[$key]) && $scores[$key] === 0
+                && preg_match('/^0+$/D', trainEnglishDigits((string)($offers[$key]['counting_en'] ?? '')))) {
+                $reason = 'در آخرین بررسی، ظرفیت مطابق شرایط سفر شما به صفر رسید.';
+            } elseif (($scores[$key] ?? 0) > 0 && $scores[$key] < (int)$userTrip['count']) {
+                $reason = "در آخرین بررسی {$scores[$key]} صندلی باقی مانده بود. برای سفر شما {$userTrip['count']} صندلی لازم است.";
+            }
+            if ($row['label'] === '') {
+                $catalog = loadTrainCatalog($notificationDb, $userTrip);
+                $known = array_column($catalog['known_trains'] ?? [], null, 'key')[$key] ?? [];
+                $row['label'] = trim(implode(' ', [$known['number'] ?? '', $known['wagon'] ?? '', $known['time'] ?? '']));
+            }
+            $text = "قطار {$row['label']} — سفر {$userTrip['id']}، " . translateRoute($userTrip['route']) . "، {$userTrip['date']}\n$reason";
+            $sent = sendMessage($userTrip['chat_id'], $text, trainTripManagementKeyboard((int)$userTrip['id']), true, null,
+                ['kind'=>'availability_end','trip_id'=>(int)$userTrip['id'],'train_key'=>$key]);
+            $followAlerts->complete((int)$userTrip['id'], $key, $claim, $sent);
+        }
         if (!empty($departure)) {
+            $attempts=[];$rows=followSql($notificationDb,"SELECT train_key,last_attempt_at FROM telegram_ticket_delivery WHERE trip_id=:id AND kind='ticket'",[':id'=>(int)$userTrip['id']]);
+            while($row=$rows->fetchArray(SQLITE3_ASSOC)){$attempts[$row['train_key']]=(int)$row['last_attempt_at'];}
+            $ordered=[];foreach($departure as$ticket){$ordered[]=['ticket'=>$ticket,'attempt'=>$attempts[trainFollowKey($ticket)]??0,'index'=>count($ordered)];}
+            usort($ordered,static fn($a,$b)=>($a['attempt']<=>$b['attempt'])?:($a['index']<=>$b['index']));
+            $departure=array_column($ordered,'ticket');
             $found = false;
             foreach ($departure as $ticket) {
+                if($runToken!==null){
+                    followSql($notificationDb,'UPDATE ticket_trip_runs SET claimed_at=:now WHERE trip_id=:id AND claim_token=:token',[
+                        ':now'=>time(),':id'=>(int)$userTrip['id'],':token'=>$runToken]);
+                    if($notificationDb->changes()!==1){return;}
+                }
                 $route_title = "{$ticket['from_title']} به {$ticket['to_title']}";
-                if ($ticket['counting_en'] > 0) {
+                if (ticketIsFollowed($ticket, $userTrip) && ticketMatchesCapacity($ticket, $userTrip) && ticketMatchesLocalFilters($ticket, $userTrip)) {
                     $found = true;
-                    $message = "🎟 *بلیط موجود است* 🎟\n"
-                        . "📝 *آیدی سفر*: {$userTrip['id']} - {$route_title}\n"
-                        . "🚂 *شماره قطار*: {$ticket['train_number']}\n"
-                        . "🚋 *نام قطار*: {$ticket['wagon_name']}\n"
-                        . "💺 *نوع بلیط*: " . getTripType($userTrip['type']) . "\n"
-                        . "🗓 *تاریخ حرکت*: {$ticket['jdate_fa']}\n"
-                        . "⏰ *زمان حرکت*: {$ticket['time']}\n"
-                        . "📊 *ظرفیت باقی‌مانده*: {$ticket['counting']}\n"
-                        . "💰 *قیمت*: {$ticket['cost_title']} ریال\n";
+                    $eligibleCount++;
+                    if (!ticketTripSendAllowed($notificationDb, $userTrip)) {
+                        continue;
+                    }
+                    $claim = $followAlerts->claim($userTrip, trainFollowKey($ticket));
+                    if ($claim === null) {
+                        $suppressedCount++;
+                        continue;
+                    }
+                    $message = "🎟 بلیط موجود است 🎟\n"
+                        . "📝 آیدی سفر: {$userTrip['id']} - {$route_title}\n"
+                        . "🚂 شماره قطار: {$ticket['train_number']}\n"
+                        . "🚋 نام قطار: {$ticket['wagon_name']}\n"
+                        . "💺 نوع بلیط: " . getTripType($userTrip['type']) . "\n"
+                        . "🗓 تاریخ حرکت: {$ticket['jdate_fa']}\n"
+                        . "⏰ زمان حرکت: {$ticket['time']}\n"
+                        . "📊 ظرفیت در آخرین بررسی: " . ticketAvailableSeats($ticket) . "\n"
+                        . "💰 قیمت: {$ticket['cost_title']} ریال\n";
+                    if (ticketAvailableSeats($ticket) < (int) $userTrip['count']) {
+                        $message .= "⚠️ ظرفیت کمتر از درخواست شماست: " . ticketAvailableSeats($ticket)
+                            . " نفر از {$userTrip['count']} نفر.\n";
+                    }
 
                     // گرفتن لیست‌های مسافران برای این کاربر
-                    $travelerLists = listTravelerLists($userTrip['chat_id']);
+                    $travelerLists = $travelerLists ?? listTravelerLists($userTrip['chat_id']);
 
                     // ایجاد پیام و دکمه‌های جدید
                     $messageData = modifyTicketMessage($message, $userTrip, $ticket, $travelerLists);
 
                     // ارسال پیام با دکمه‌های جدید
-                    sendMessage($userTrip['chat_id'], $messageData['message'], $messageData['reply_markup']);
+                    // Provider text can contain Markdown punctuation. Plain text is safe
+                    // and keeps one malformed train name from rejecting the whole alert.
+                    $sent = sendMessage($userTrip['chat_id'], $messageData['message'], $messageData['reply_markup'], true, null,
+                        ['kind'=>'ticket','trip_id'=>(int)$userTrip['id'],'train_key'=>trainFollowKey($ticket)]);
+                    if ($sent) {
+                        $sentTicketCount++;
+                    } else {
+                        $failedCount++;
+                    }
+                    $followAlerts->complete((int) $userTrip['id'], trainFollowKey($ticket), $claim, $sent);
 
-                    updateNotificationStatus($userTrip['id'], 'no_counting_notif', 0);
-                    updateNotificationStatus($userTrip['id'], 'no_ticket_notif', 0);
-                    updateNotificationStatus($userTrip['id'], 'bad_data_notif', 0);
+                    if ($sent) {
+                        updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['no_counting_notif'=>0,'no_ticket_notif'=>0,'bad_data_notif'=>0]);
+                    }
                 }
             }
-            if (!$found && ($userTrip['no_counting_notif'] == 0)) {
-                sendMessage($userTrip['chat_id'], "*دیر رسیدی خوشگله!*\nهیچ قطاری برای تاریخ {$userTrip['date']} در مسیر {$route_title} صندلی خالی نداره.\n حالا توکل به خدا، صبر کن شاید موجود شد. خبر از ما😊😉", getMainMenuKeyboard($userTrip['chat_id']));
-                updateNotificationStatus($userTrip['id'], 'no_counting_notif', 1);
+            if (!$customSelection && !$found && ($userTrip['no_counting_notif'] == 0)
+                && ticketTripSendAllowed($notificationDb, $userTrip)) {
+                if (sendMessage($userTrip['chat_id'], "برای تاریخ {$userTrip['date']} در مسیر {$route_title}، بلیطی مطابق ظرفیت و فیلترهای سفرت پیدا نشد.\nجست‌وجو ادامه دارد؛ اگر گزینهٔ مناسبی موجود شد خبرت می‌کنیم. 😊", trainTripManagementKeyboard((int) $userTrip['id']),true,null)) {
+                    updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['no_counting_notif'=>1]);
+                }
             }
-        } elseif ($userTrip['no_ticket_notif'] == 0) {
-            sendMessage($userTrip['chat_id'], "*این مملکت درست نمی‌شه!*\n هیچ قطاری برای تاریخ {$userTrip['date']} در مسیر " . translateRoute($userTrip['route']) . " وجود نداره.\nاگر چیزی ثبت شد (به شرط حیات) خبرت می‌‌کنیم 😎 \n البته ...\nمی‌خوای  خودت هم یه دور اطلاعات سفرت رو چک کن شاید مسیر یا تاریخ اشتباه وارد شده باشه و نیاز باشه سریع درستش کنیم😊", getMainMenuKeyboard($userTrip['chat_id']));
-            updateNotificationStatus($userTrip['id'], 'no_ticket_notif', 1);
+        } elseif (!$customSelection && $userTrip['no_ticket_notif'] == 0) {
+            if (sendMessage($userTrip['chat_id'], "هیچ قطاری برای تاریخ {$userTrip['date']} در مسیر " . translateRoute($userTrip['route']) . " پیدا نشد. جست‌وجو ادامه دارد؛ مسیر و تاریخ سفرتان هم قابل بررسی است.", trainTripManagementKeyboard((int) $userTrip['id']),true,null)) {
+                updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['no_ticket_notif'=>1]);
+            }
         }
+    } elseif ($customSelection) {
+        // Upstream failures are logged once per shared request and do not re-arm alerts.
+        recordTicketPoll($notificationDb, $userTrip, false, 0, 0, 0, 0);
+        return;
     } elseif (isset($data['data']['status']) && $data['data']['status'] === 'raja_backup' && $userTrip['bad_data_notif'] == 0) {
-        sendMessage($userTrip['chat_id'], "دوست خوبم آب از سمت رجا قطعه😂 \nبچه‌های رجا مشغول به‌روزرسانی سامانه‌ی ریلی هستن.👷‍♂️ \nدرست شد لیست بلیط‌ها به صورت خودکار برات میاد، غمت نباشه😙");
-        updateNotificationStatus($userTrip['id'], 'bad_data_notif', 1);
+        if (sendMessage($userTrip['chat_id'], "دوست خوبم آب از سمت رجا قطعه😂 \nبچه‌های رجا مشغول به‌روزرسانی سامانه‌ی ریلی هستن.👷‍♂️ \nدرست شد لیست بلیط‌ها به صورت خودکار برات میاد، غمت نباشه😙")) {
+            updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['bad_data_notif'=>1]);
+        }
     } elseif (isset($data['data']['status']) && $data['data']['status'] === 'failed' && $userTrip['bad_data_notif'] == 0) {
-        sendMessage($userTrip['chat_id'], "اوه اوه اوه! آب قند بیارین بچه‌های رجا از حال رفتن😂 \nبه دلیل اضافه شدن بلیط تاریخ‌های جدید، فعلا بلیط‌ها رو در اختیار هیچ سامانه‌ای قرار ندادن. \nدرست شد لیست بلیط‌ها که برای همه باز شد، به صورت خودکار برات میاد، حواسمون بهت هست😙");
-        updateNotificationStatus($userTrip['id'], 'bad_data_notif', 1);
+        if (sendMessage($userTrip['chat_id'], "اوه اوه اوه! آب قند بیارین بچه‌های رجا از حال رفتن😂 \nبه دلیل اضافه شدن بلیط تاریخ‌های جدید، فعلا بلیط‌ها رو در اختیار هیچ سامانه‌ای قرار ندادن. \nدرست شد لیست بلیط‌ها که برای همه باز شد، به صورت خودکار برات میاد، حواسمون بهت هست😙")) {
+            updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['bad_data_notif'=>1]);
+        }
     } elseif ($userTrip['bad_data_notif'] == 0) {
-        // چاپ اطلاعات دریافتی از سرور
-        $debug_info = "Debug Info:\n" .
-            "Response: " . print_r(json_encode($data, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT), true) . "\n" .
-            "Trip Info: " . print_r($userTrip, true);
+        $sent = sendMessage($userTrip['chat_id'], "دریافت فهرست قطارها برای تاریخ {$userTrip['date']} فعلاً انجام نشد. در بررسی بعد دوباره تلاش می‌کنیم.");
 
-        // ارسال پیام خطا به کاربر
-        sendMessage($userTrip['chat_id'], "بابا جون من یه مقدار چشمام ضعیفه 👨🏻‍🦳، قطاری توی تاریخ {$userTrip['date']} پیدا نکردم. \nبذار برم عینکمو بیارم، هر وقت چیزی به چشمم خورد خبرت می‌کنم 🧐");
-
-        // ارسال اطلاعات خطا به لاگ یا ادمین (یا خود کاربر اگر مایل هستید)
-        file_put_contents('debug.log', "Received info: " . $debug_info . "\n", FILE_APPEND);
-
-        updateNotificationStatus($userTrip['id'], 'bad_data_notif', 1);
+        if ($sent) { updateTripNotificationFlags($notificationDb, (int)$userTrip['id'], ['bad_data_notif'=>1]); }
+    }
+    recordTicketPoll($notificationDb, $userTrip, $departure !== null, $eligibleCount, $sentTicketCount, $failedCount, $suppressedCount);
+    if ($eligibleCount > 0
+        && !followSql($notificationDb, 'SELECT 1 FROM ticket_trip_hints WHERE trip_id=:id AND sent_at IS NOT NULL', [':id'=>(int)$userTrip['id']])->fetchArray(SQLITE3_NUM)
+        && ticketTripSendAllowed($notificationDb, $userTrip)) {
+        if ($deferFooter !== null) { $deferFooter($userTrip); }
+        else { sendTrainResultsFooter($userTrip); }
     }
     // else if ($userTrip['critical_notif'] == 0) {  // اضافه کردن یک فیلد جدید برای این وضعیت
     //     sendMessage($userTrip['chat_id'], "خیلی اوضاع خیطه 😬 \nبه ادمین یه ندا بده ❤");
@@ -439,13 +667,27 @@ function fetchTickets($userTrip)
     // }
 }
 
+function updateTripNotificationFlags(SQLite3 $db, int $id, array $flags): void
+{
+    $set=[];$values=[':id'=>$id];
+    foreach ($flags as $field=>$value) {
+        if (!in_array($field, ['no_counting_notif','no_ticket_notif','bad_data_notif'], true)) { throw new InvalidArgumentException('Invalid notification flag'); }
+        $set[]=$field.'=:'.$field;$values[':'.$field]=(int)$value;
+    }
+    followSql($db, 'UPDATE user_trips SET '.implode(',',$set).' WHERE id=:id', $values);
+}
+
+function recordTicketPoll(SQLite3 $db, array $trip, bool $ok, int $eligible, int $sent, int $failed, int $suppressed): void
+{
+    if (!tripFollowRevisionCurrent($db, $trip)) { return; }
+    followSql($db, 'INSERT OR REPLACE INTO ticket_poll_status VALUES (:id,:now,:ok,:eligible,:sent,:failed,:suppressed)',
+        [':id'=>(int)$trip['id'],':now'=>time(),':ok'=>(int)$ok,':eligible'=>$eligible,':sent'=>$sent,':failed'=>$failed,':suppressed'=>$suppressed]);
+}
+
 // update notif state of each tripz
 function updateNotificationStatus($userTripId, $field, $data)
 {
-    $db = initDatabase();
-    $stmt = $db->prepare("UPDATE user_trips SET $field = $data WHERE id = :id");
-    $stmt->bindValue(':id', $userTripId, SQLITE3_INTEGER);
-    $stmt->execute();
+    updateTripNotificationFlags(initDatabase(), (int)$userTripId, [$field=>(int)$data]);
 }
 
 
@@ -465,10 +707,9 @@ function toEnglishNumbers($string)
 }
 
 
-function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true)
+function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $parseMode = 'Markdown', array $context = [], ?array &$outcome = null, ?int $editId = null, ?string $richHtml = null)
 {
-    $botToken = $GLOBALS['botToken'];
-    $url = "https://api.telegram.org/bot$botToken/sendMessage";
+    $url = botApiUrl();
 
     if ($isPersian) {
         $text = toPersianNumbers($text);
@@ -477,23 +718,34 @@ function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true)
     $postData = [
         'chat_id' => $chat_id,
         'text' => $text,
-        'parse_mode' => 'Markdown',
     ];
+    if ($parseMode !== null) {
+        $postData['parse_mode'] = $parseMode;
+    }
+    if ($editId !== null) { $postData['message_id'] = $editId; }
 
     if ($replyMarkup) {
         $postData['reply_markup'] = json_encode($replyMarkup);
     }
+    if ($richHtml !== null && !botIsBale()) {
+        unset($postData['text'], $postData['parse_mode']);
+        $postData['rich_message'] = json_encode(['html'=>$richHtml], JSON_THROW_ON_ERROR);
+    }
 
-    $ch = curl_init();
-    curl_setopt($ch, CURLOPT_URL, $url);
-    curl_setopt($ch, CURLOPT_POST, true);
-    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-    curl_setopt($ch, CURLOPT_POSTFIELDS, $postData);
-    $response = curl_exec($ch);
-    curl_close($ch);
-
-    $responseArray = json_decode($response, true);
-    return $responseArray['ok'] ?? false;
+    static $sender = null;
+    if ($sender === null) {
+        $sender = new TelegramMessageSender(initDatabase(), static function (array $payload) use ($url): array {
+            $method = isset($payload['message_id']) ? 'editMessageText'
+                : (isset($payload['rich_message']) ? 'sendRichMessage' : 'sendMessage');
+            $ch = curl_init($url . $method);
+            curl_setopt_array($ch, [CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>10,CURLOPT_TIMEOUT=>30,CURLOPT_POSTFIELDS=>$payload]);
+            $response = curl_exec($ch);
+            $result = ['http'=>(int)curl_getinfo($ch,CURLINFO_HTTP_CODE),'errno'=>curl_errno($ch),'data'=>is_string($response)?json_decode($response,true):null];
+            curl_close($ch);
+            return $result;
+        });
+    }
+    $sent=$sender->send($postData, $context);$outcome=$sender->lastOutcome();return $sent;
 }
 
 
@@ -520,7 +772,17 @@ function getUsernameFromMessage($message)
 }
 
 // Add the REMOVE_TRIP state to the state handling logic
+if (!defined('TRAIN_TICKET_BOT_LIBRARY_ONLY') || !TRAIN_TICKET_BOT_LIBRARY_ONLY) {
 $update = json_decode(file_get_contents('php://input'), true);
+if (botIsBale()) {
+    $actor = (string)($update['callback_query']['from']['id'] ?? $update['message']['from']['id']
+        ?? $update['inline_query']['from']['id'] ?? $update['message']['chat']['id'] ?? '');
+    $chat = (string)($update['callback_query']['message']['chat']['id'] ?? $update['message']['chat']['id'] ?? '');
+    if (isBaleUserBanned($actor) || isBaleUserBanned($chat)) { return; }
+    if ($actor === $chat && preg_match('/^[1-9][0-9]*$/D',$chat) && !isUserApproved($chat)) {
+        registerUser($chat,'');
+    }
+}
 if (isset($update['message']['web_app_data'])) {
     $chat_id = $update['message']['chat']['id'];
     $webAppData = json_decode($update['message']['web_app_data']['data'], true);
@@ -558,7 +820,17 @@ if (isset($update['message']['web_app_data'])) {
     handleCallbackQuery($update['callback_query']);
 } elseif (isset($update['message'])) {
     $chat_id = $update['message']['chat']['id'];
-    $text = toEnglishNumbers($update['message']['text']);
+    $text = toEnglishNumbers($update['message']['text'] ?? '');
+    if ($text === '/plain') {
+        usePlainTripMessages($chat_id);
+        return;
+    }
+    if ($text === 'تنظیمات ربات' || $text === '/settings') {
+        if ((string)($update['message']['from']['id'] ?? '') === (string)$chat_id) {
+            showTripMessageSettings($chat_id);
+        }
+        return;
+    }
 
     // Handle cancel button
     if ($text === 'لغو') {
@@ -599,6 +871,10 @@ if (isset($update['message']['web_app_data'])) {
         case 'نمایش سفرها':
             setUserState($chat_id, 'SHOW_TRIPS');
             break;
+        case 'مدیریت هشدارها':
+        case '/alerts':
+            setUserState($chat_id, 'SHOW_ALERTS');
+            break;
         case 'افزودن مسافر':
             setUserState($chat_id, 'ADD_TRAVELER');
             break;
@@ -612,19 +888,23 @@ if (isset($update['message']['web_app_data'])) {
             setUserState($chat_id, 'SHOW_TRAVELER_LISTS');
             break;
         case 'حذف مسافر':
+            if(sendPassengerMiniAppEntry($chat_id,'travelers')){clearUserState($chat_id);break;}
             setUserState($chat_id, 'REMOVE_TRAVELER');
             sendMessage($chat_id, "لطفاً شماره مسافر را برای حذف وارد کنید (مثال: 1):");
             break;
         case 'حذف لیست':
+            if(sendPassengerMiniAppEntry($chat_id,'lists')){clearUserState($chat_id);break;}
             setUserState($chat_id, 'REMOVE_LIST_OF_TRAVELER');
             sendMessage($chat_id, "لطفاً شماره لیست را برای حذف وارد کنید (مثال: 1):");
             break;
         case 'حذف سفر':
+            if (sendTripMiniAppEntry($chat_id)) { clearUserState($chat_id); break; }
             setUserState($chat_id, 'REMOVE_TRIP');
             showUserTrips($chat_id);
             sendMessage($chat_id, "لطفاً شماره سفر را برای حذف وارد کنید (مثال: 1):");
             break;
         case 'اطلاعات شخصی':
+            if(sendPassengerMiniAppEntry($chat_id,'contact')){clearUserState($chat_id);break;}
             setUserState($chat_id, 'SET_PRIVATE_INFO');
             // clearUserState($chat_id);
             // showPrivateInfo($chat_id);
@@ -633,6 +913,10 @@ if (isset($update['message']['web_app_data'])) {
             if ($chat_id == $adminChatId) {
                 setUserState($chat_id, 'GET_BROADCASTMESSAGE');
             }
+            break;
+        case '/broadcast_status':
+        case 'وضعیت ارسال همگانی':
+            if($chat_id==$adminChatId){setUserState($chat_id,'BROADCAST_STATUS');}
             break;
         default:
             if (!$userState || !isset($userState['current_state'])) {
@@ -655,6 +939,9 @@ if (isset($update['message']['web_app_data'])) {
                 break;
             case 'SHOW_TRIPS':
                 handleShowTripsCommand($chat_id);
+                break;
+            case 'SHOW_ALERTS':
+                showTrainAlertTrips($chat_id);
                 break;
             case 'ADD_TRAVELER':
                 handleAddTravelerCommand($chat_id);
@@ -690,6 +977,18 @@ if (isset($update['message']['web_app_data'])) {
                 break;
             case 'SET_TRIP_COUNT':
                 handleSetTripCount($chat_id, $text);
+                break;
+            case 'SET_TRIP_CAPACITY':
+                handleSetTripCapacity($chat_id, $text);
+                break;
+            case 'SET_TRIP_FILTERS':
+            case 'SET_TRIP_FILTER_COMPANIES':
+            case 'SET_TRIP_FILTER_TIME':
+            case 'SET_TRIP_FILTER_PRICE':
+                handleTripFilterInput($chat_id, $text);
+                break;
+            case 'EDIT_TRAIN_FOLLOWS':
+                renderNativeTrainFollowPicker($chat_id);
                 break;
             case 'SET_TRIP_TYPE':
                 handleSetTripType($chat_id, $text);
@@ -732,9 +1031,12 @@ if (isset($update['message']['web_app_data'])) {
                 // handleSetPrivateInfo($chat_id, $text);
                 break;
             case 'SEND_BROADCAST_MESSAGE':
-                broadcastMessage($text, $adminChatId);
+                broadcastMessage($update['message']['text'], $chat_id,
+                    isset($update['update_id'])?'update:'.$update['update_id']:(isset($update['message']['message_id'])?'message:'.$chat_id.':'.$update['message']['message_id']:null));
                 clearUserState($chat_id);
                 break;
+            case 'BROADCAST_STATUS':
+                showBroadcastStatus($chat_id);clearUserState($chat_id);break;
             case 'GET_BROADCASTMESSAGE':
                 if ($chat_id == $adminChatId) {
                     sendMessage($adminChatId, "لطفاً پیام مورد نظر برای ارسال همگانی را وارد کنید:");
@@ -810,6 +1112,8 @@ if (isset($update['message']['web_app_data'])) {
 
 }
 
+} // Incoming updates are skipped when loaded by the scheduled worker.
+
 function showPrivateInfo($chat_id)
 {
     $db = initDatabase(); // مقداردهی دیتابیس
@@ -858,6 +1162,18 @@ function handleCallbackQuery($callback_query)
     $chat_id = $callback_query['message']['chat']['id'];
     $data = $callback_query['data'];
     $message_id = $callback_query['message']['message_id'];
+    if (str_starts_with($data, 'trich:')) {
+        handleTripFormatCallback($callback_query);
+        return;
+    }
+    if (str_starts_with($data, 'ts:')) {
+        handleTripSummaryCallback($chat_id, (int)$message_id, $data, $callback_query['id']);
+        return;
+    }
+    if(preg_match('/^ticket_lists_([a-f0-9]{32})$/D',$data,$match)){
+        if(isset($callback_query['id']))answerCallbackQuery($callback_query['id'],'در حال خواندن لیست‌ها');
+        showCurrentTicketLists($chat_id,$match[1]);return;
+    }
     // file_put_contents('debug.log', "Callback Query received: " . print_r($callback_query, true) . "\n", FILE_APPEND);
 
     if ($data === 'add_traveler') {
@@ -930,6 +1246,7 @@ function handleCallbackQuery($callback_query)
         // Start the trip addition process
         handleSetTripCommand($chat_id);
     } elseif ($data === 'remove_trip') {
+        if (sendTripMiniAppEntry($chat_id)) { return; }
         // Fetch the list of trips
         $trips = getUserTrips($chat_id);
         if (empty($trips)) {
@@ -982,6 +1299,15 @@ function handleCallbackQuery($callback_query)
         addTravelerToList($chat_id, $list_id, $traveler_id);
         // Notify the user
         sendMessage($chat_id, "مسافر با موفقیت به لیست اضافه شد.", getMainMenuKeyboard($chat_id));
+    } elseif ($data === 'show_my_trips') {
+        handleShowTripsCommand($chat_id);
+    } elseif (handleTrainFollowCallback($chat_id, $data, (int) $message_id)) {
+        answerCallbackQuery($callback_query['id'], '');
+        return;
+    } elseif (handleTripFilterCallback($chat_id, $data)) {
+        return;
+    } elseif (strpos($data, 'partial_capacity_') === 0) {
+        handleSetTripCapacity($chat_id, substr($data, strlen('partial_capacity_')));
     } elseif (strpos($data, 'trip_type_') === 0) {
         // Handle trip type selection
         $type = str_replace('trip_type_', '', $data);
@@ -999,7 +1325,7 @@ function handleCallbackQuery($callback_query)
     } elseif (strpos($data, 'wheelchair_') === 0) {
         $wheelchair = str_replace('wheelchair_', '', $data);
         handleSetTravelerWheelchair($chat_id, $wheelchair);
-    } elseif (strpos($data, 'reserve_list_') === 0) {
+    } elseif (strpos($data, 'reserve_list_') === 0 || strpos($data, 'reserve_token_') === 0 || strpos($data, 'reserve_group_') === 0) {
         // اضافه کردن لاگ
         // file_put_contents('debug.log', "Received callback: " . $data . "\n", FILE_APPEND);
         handleListReservation($data, $chat_id);
@@ -1069,12 +1395,22 @@ function handleHelpCommand($chat_id)
         . "*مدیریت سفرها:*\n"
         . "/settrip - تنظیم سفر\n"
         . "/showtrips - نمایش سفرها\n"
-        . "/removetrip شماره - حذف سفر";
+        . "/removetrip شماره - حذف سفر\n"
+        . "/alerts - مدیریت قطارهای هشدار هر سفر";
     sendMessage($chat_id, $helpText);
 }
 
 function handleSetTripCommand($chat_id)
 {
+    $app = trainMiniAppUrl();
+    if ($app !== null) {
+        clearUserState($chat_id);
+        sendMessage($chat_id, 'مسیر، تاریخ و همهٔ ترجیحات سفر را یک‌جا انتخاب کنید.', ['inline_keyboard'=>[
+            [['text'=>'ثبت سفر تازه', 'web_app'=>['url'=>$app]]],
+            [['text'=>'سفرهای من و تنظیم هشدارها', 'web_app'=>['url'=>trainMiniAppUrl('trips')]]],
+        ]], true, null);
+        return;
+    }
     $inlineKeyboard = [
         'inline_keyboard' => [
             [
@@ -1084,7 +1420,7 @@ function handleSetTripCommand($chat_id)
                 ['text' => 'جستجوی مسیر', 'switch_inline_query_current_chat' => '']
             ],
             [
-                ['text' => 'لیست کامل همه‌ی شهرها', 'web_app' => ['url' => 'https://botstorage.s3.ir-thr-at1.arvanstorage.ir/telegram-route.html']]
+                ['text' => 'لیست کامل همه‌ی شهرها', 'web_app' => ['url' => routeWebAppUrl()]]
             ]
         ]
     ];
@@ -1096,6 +1432,7 @@ function handleSetTripCommand($chat_id)
 
 function handleShowTripsCommand($chat_id)
 {
+    if (sendTripMiniAppEntry($chat_id)) { return; }
     $trips = getUserTrips($chat_id);
 
     // Initialize the inline keyboard with the "افزودن سفر" button
@@ -1107,6 +1444,10 @@ function handleShowTripsCommand($chat_id)
         ]
     ];
 
+    if (trainMiniAppUrl('trips') !== null) {
+        $inlineKeyboard['inline_keyboard'][] = [['text'=>'سفرها و هشدارها در مینی‌اپ', 'web_app'=>['url'=>trainMiniAppUrl('trips')]]];
+    }
+
     if (empty($trips)) {
         sendMessage($chat_id, "شما هیچ سفری ثبت نکرده‌اید. برای تنظیم سفر روی گزینه‌ی تنظیم سفر کلیک کنید.", getMainMenuKeyboard($chat_id));
         return;
@@ -1114,12 +1455,27 @@ function handleShowTripsCommand($chat_id)
 
     $message = "لیست سفرهای شما:\n";
     foreach ($trips as $trip) {
-        $message .= "کد سفر: {$trip['id']}\n"
+        $tripMessage = "کد سفر: {$trip['id']}\n"
             . "مسیر: " . translateRoute($trip['route']) . "\n"
             . "تاریخ رفت: \u{200E}{$trip['date']}\n" // اعمال RLE برای درست شدن جهت تاریخ
             . "نوع بلیط: " . getTripType($trip['type']) . "\n"
             . "کوپه دربست: " . getTripCoupe($trip['coupe']) . "\n"
+            . "تعداد صندلی درخواستی: {$trip['count']}\n"
+            . tripFilterSummary($trip) . "\n"
+            . tripFollowSummary($trip) . "\n"
             . "-----------------------\n";
+        if (preg_match_all('/./us', $message . $tripMessage) > 3500) {
+            sendMessage($chat_id, $message, $inlineKeyboard, true, null);
+            $message = "ادامهٔ سفرهای شما:\n";
+            $inlineKeyboard = ['inline_keyboard'=>[]];
+        }
+        $message .= $tripMessage;
+        $inlineKeyboard['inline_keyboard'][] = [
+            ['text' => "فیلترهای سفر {$trip['id']}", 'callback_data' => "trip_settings_{$trip['id']}"]
+        ];
+        $inlineKeyboard['inline_keyboard'][] = [
+            ['text'=>"قطارهای هشدار سفر {$trip['id']}", 'callback_data'=>"train_follow_{$trip['id']}"]
+        ];
     }
 
     // Add the "حذف سفر" button if $trips is not empty
@@ -1127,7 +1483,7 @@ function handleShowTripsCommand($chat_id)
         ['text' => 'حذف سفر', 'callback_data' => 'remove_trip']
     ];
 
-    sendMessage($chat_id, $message, $inlineKeyboard);
+    sendMessage($chat_id, $message, $inlineKeyboard, true, null);
 }
 
 function handleWebAppData($chat_id, $route, $date)
@@ -1137,7 +1493,7 @@ function handleWebAppData($chat_id, $route, $date)
     $temp_data['date'] = toEnglishNumbers($date);
     $temp_data['return_date'] = $date;
     setUserState($chat_id, 'SET_TRIP_COUNT', $temp_data);
-    sendMessage($chat_id, "لطفاً تعداد بلیط‌ها را وارد کنید (مثال: 1):");
+    sendMessage($chat_id, "تعداد صندلی مورد نیاز را از ۱ تا ۱۲ وارد کنید؛ نوزاد بدون صندلی را حساب نکنید.");
 }
 
 function handleSetTripRoute($chat_id, $text)
@@ -1154,7 +1510,7 @@ function handleSetTripDate($chat_id, $text)
     $temp_data['date'] = $date;
     $temp_data['return_date'] = $date;
     setUserState($chat_id, 'SET_TRIP_COUNT', $temp_data);
-    sendMessage($chat_id, "لطفاً تعداد بلیط‌ها را وارد کنید (مثال: 1):");
+    sendMessage($chat_id, "تعداد صندلی مورد نیاز را از ۱ تا ۱۲ وارد کنید؛ نوزاد بدون صندلی را حساب نکنید.");
 }
 
 
@@ -1164,18 +1520,36 @@ function handleSetTripReturnDate($chat_id, $text)
     $temp_data = getUserState($chat_id)['temp_data'];
     $temp_data['return_date'] = $return_date;
     setUserState($chat_id, 'SET_TRIP_COUNT', $temp_data);
-    sendMessage($chat_id, "لطفاً تعداد بلیط‌ها را وارد کنید (مثال: 1):");
+    sendMessage($chat_id, "تعداد صندلی مورد نیاز را از ۱ تا ۱۲ وارد کنید؛ نوزاد بدون صندلی را حساب نکنید.");
 }
 
 function handleSetTripCount($chat_id, $text)
 {
-    if (!is_numeric($text)) {
-        sendMessage($chat_id, "لطفاً یک عدد معتبر وارد کنید (مثال: 1):");
+    $text = trainEnglishDigits(trim($text));
+    if (!ctype_digit($text) || (int) $text < 1 || (int) $text > 12) {
+        sendMessage($chat_id, "تعداد صندلی مورد نیاز را از ۱ تا ۱۲ وارد کنید؛ نوزاد بدون صندلی را حساب نکنید.");
         return;
     }
     $count = (int) $text;
     $temp_data = getUserState($chat_id)['temp_data'];
     $temp_data['count'] = $count;
+    setUserState($chat_id, 'SET_TRIP_CAPACITY', $temp_data);
+    sendMessage($chat_id, "اگر ظرفیت قطار کمتر از {$count} نفر بود هم به شما خبر بدهیم؟", [
+        'inline_keyboard' => [[
+            ['text'=>'فقط ظرفیت کافی', 'callback_data'=>'partial_capacity_0'],
+            ['text'=>'ظرفیت کمتر هم نمایش بده', 'callback_data'=>'partial_capacity_1'],
+        ]]
+    ]);
+}
+
+function handleSetTripCapacity($chat_id, $text)
+{
+    $state = getUserState($chat_id);
+    if (($state['current_state'] ?? '') !== 'SET_TRIP_CAPACITY' || !in_array((string) $text, ['0', '1'], true)) {
+        return;
+    }
+    $temp_data = $state['temp_data'];
+    $temp_data['allow_partial_capacity'] = (int) $text;
     setUserState($chat_id, 'SET_TRIP_TYPE', $temp_data);
     // sendMessage($chat_id, "لطفاً نوع بلیط را وارد کنید (0: معمولی, 1: ویژه):");
     // Send inline keyboard for trip type selection
@@ -1194,13 +1568,16 @@ function handleSetTripCount($chat_id, $text)
 
 function handleSetTripType($chat_id, $text)
 {
+    $state = getUserState($chat_id);
+    if (($state['current_state'] ?? '') !== 'SET_TRIP_TYPE' || !in_array((string) $text, ['0', '1', '2'], true)) {
+        return;
+    }
     // If the text is numeric, it means the user clicked on an inline button
     if (is_numeric($text)) {
         $type = (int) $text;
         $temp_data = getUserState($chat_id)['temp_data'];
         $temp_data['type'] = $type;
         setUserState($chat_id, 'SET_TRIP_COUPE', $temp_data);
-        handleSetTripCoupe($chat_id, ''); // Move to the next step
         // Send inline keyboard for coupe preference
         $inlineKeyboard = [
             'inline_keyboard' => [
@@ -1218,13 +1595,18 @@ function handleSetTripType($chat_id, $text)
 
 function handleSetTripCoupe($chat_id, $text)
 {
+    $state = getUserState($chat_id);
+    if (($state['current_state'] ?? '') !== 'SET_TRIP_COUPE' || !in_array((string) $text, ['0', '1'], true)) {
+        return;
+    }
     // If the text is numeric, it means the user clicked on an inline button
     if (is_numeric($text)) {
         $coupe = (int) $text;
         $temp_data = getUserState($chat_id)['temp_data'];
         $temp_data['coupe'] = $coupe;
-        setUserState($chat_id, 'SET_TRIP_FILTER', $temp_data);
-        handleSetTripFilter($chat_id, '0'); // Move to the next step
+        $temp_data['filter'] = 0;
+        setUserState($chat_id, 'SET_TRIP_FILTERS', $temp_data);
+        showTripFilterMenu($chat_id);
         return;
     }
 
@@ -1239,14 +1621,13 @@ function handleSetTripFilter($chat_id, $text)
     $filter = (int) $text;
     $temp_data = getUserState($chat_id)['temp_data'];
     $temp_data['filter'] = $filter;
-    saveUserTrip($chat_id, $temp_data);
-    sendMessage($chat_id, "اطلاعات سفر شما با موفقیت ثبت شد.", getMainMenuKeyboard($chat_id));
-    processUserTrips($chat_id);
-    clearUserState($chat_id);
+    setUserState($chat_id, 'SET_TRIP_FILTERS', $temp_data);
+    showTripFilterMenu($chat_id);
 }
 
 function handleAddTravelerCommand($chat_id)
 {
+    if(sendPassengerMiniAppEntry($chat_id,'new_traveler')){clearUserState($chat_id);return;}
     setUserState($chat_id, 'SET_TRAVELER_FIRST_NAME');
     sendMessage($chat_id, "لطفاً نام مسافر (نام کوچک) را وارد کنید:");
 }
@@ -1367,6 +1748,7 @@ function handleSetTravelerWheelchair($chat_id, $text)
 
 function handleAddTravelerListCommand($chat_id)
 {
+    if(sendPassengerMiniAppEntry($chat_id,'new_list')){clearUserState($chat_id);return;}
     setUserState($chat_id, 'SET_TRAVELER_LIST_NAME');
     sendMessage($chat_id, "لطفاً نام لیست مسافران را وارد کنید:");
 }
@@ -1396,6 +1778,7 @@ function handleSetTravelerListMembers($chat_id, $text)
 
 function handleShowTravelersCommand($chat_id)
 {
+    if(sendPassengerMiniAppEntry($chat_id,'travelers')){clearUserState($chat_id);return;}
     $travelers = listTravelers($chat_id);
 
     // Initialize the inline keyboard with the "افزودن مسافر" button
@@ -1431,6 +1814,7 @@ function handleShowTravelersCommand($chat_id)
 }
 function handleShowTravelerListsCommand($chat_id)
 {
+    if(sendPassengerMiniAppEntry($chat_id,'lists')){clearUserState($chat_id);return;}
     $lists = listTravelerLists($chat_id);
 
     // Initialize the inline keyboard with the "افزودن لیست مسافر" button
@@ -1513,6 +1897,7 @@ function handleRemoveTravelerListCommand($chat_id, $text)
 // Show all of trips for a user
 function showUserTrips($chat_id)
 {
+    if (sendTripMiniAppEntry($chat_id)) { return; }
     $trips = getUserTrips($chat_id);
     if (empty($trips)) {
         sendMessage($chat_id, "شما هیچ سفری ثبت نکرده‌اید.", getMainMenuKeyboard($chat_id));
@@ -1638,7 +2023,7 @@ function listTravelerLists($chat_id)
     try {
         // ابتدا لیست‌ها را می‌گیریم
         $stmt = $db->prepare("
-            SELECT id, name, members
+            SELECT id, name
             FROM traveler_lists
             WHERE chat_id = :chat_id
             ORDER BY created_at DESC
@@ -1649,8 +2034,9 @@ function listTravelerLists($chat_id)
 
         $lists = [];
         while ($list = $result->fetchArray(SQLITE3_ASSOC)) {
-            $members = json_decode($list['members'], true) ?: [];
+            $members = ownedTravelerMemberIds($db, (int)$list['id'], (string)$chat_id);
             $member_info = [];
+            $seat_count = 0;
 
             if (!empty($members)) {
                 // گرفتن اطلاعات مسافران
@@ -1676,6 +2062,9 @@ function listTravelerLists($chat_id)
                 $result2 = $stmt2->execute();
 
                 while ($member = $result2->fetchArray(SQLITE3_ASSOC)) {
+                    if ((int) $member['passenger_type'] !== 2) {
+                        $seat_count++;
+                    }
                     $type_text = '';
                     switch ($member['passenger_type']) {
                         case 0:
@@ -1692,7 +2081,9 @@ function listTravelerLists($chat_id)
                 }
             }
 
-            $list['member_count'] = count($members);
+            // Only existing passengers owned by this user can be booked.
+            $list['member_count'] = count($member_info);
+            $list['seat_count'] = $seat_count;
             $list['members'] = empty($member_info) ? 'هیچ مسافری در این لیست وجود ندارد' : implode(' | ', $member_info);
 
             $lists[] = $list;
@@ -1700,7 +2091,8 @@ function listTravelerLists($chat_id)
 
         return $lists;
 
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
+        error_log('Traveler list buttons unavailable: '.get_class($e));
         return [];
     }
 }
@@ -1800,6 +2192,8 @@ function getTravelersWithFood($chat_id, $list_id)
 {
     $db = initDatabase();
     try {
+        // A first booking with no food options has never saved a food choice.
+        createTemporaryFoodTable();
         // اول اطلاعات مسافران را می‌گیریم
         $travelers = getTravelersFromList($list_id, $chat_id);
 
@@ -1906,22 +2300,7 @@ function getTravelersFromList($list_id, $chat_id)
 {
     $db = initDatabase();
     try {
-        // ابتدا اطلاعات لیست را می‌گیریم
-        $stmt = $db->prepare("
-            SELECT members
-            FROM traveler_lists
-            WHERE id = :list_id AND chat_id = :chat_id
-        ");
-        $stmt->bindValue(':list_id', $list_id, SQLITE3_INTEGER);
-        $stmt->bindValue(':chat_id', $chat_id, SQLITE3_TEXT);
-        $result = $stmt->execute();
-        $list = $result->fetchArray(SQLITE3_ASSOC);
-
-        if (!$list) {
-            return [];
-        }
-
-        $members = json_decode($list['members'], true) ?: [];
+        $members = ownedTravelerMemberIds($db, (int)$list_id, (string)$chat_id);
         if (empty($members)) {
             return [];
         }
@@ -1935,7 +2314,8 @@ function getTravelersFromList($list_id, $chat_id)
                 last_name,
                 national_code,
                 gender,
-                passenger_type
+                passenger_type,
+                wheelchair
             FROM travelers
             WHERE id IN ($placeholders)
             AND chat_id = ?
@@ -1956,19 +2336,21 @@ function getTravelersFromList($list_id, $chat_id)
         }
 
         return $travelers;
-    } catch (Exception $e) {
+    } catch (Throwable $e) {
         return [];
     }
 }
 
 function getFoodOptions($ticketId, $passengerCount)
 {
-    $url = "https://ghasedak24.com/train/reservation/{$ticketId}/0/{$passengerCount}-0-0/0";
+    $url = 'https://ghasedak24.com/train/reservation/'.rawurlencode((string)$ticketId)."/0/{$passengerCount}-0-0/0";
     // file_put_contents('debug.log', "Requesting URL: $url\n", FILE_APPEND);
 
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_HTTPHEADER, [
         'accept: text/html,application/xhtml+xml,application/xml;q=0.9',
         'user-agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
@@ -2014,7 +2396,7 @@ function getFoodOptions($ticketId, $passengerCount)
 
 function makeReservation($ticketId, $passengers, $user, $coupe)
 {
-    $url = "https://ghasedak24.com/train/reservation/{$ticketId}/0";
+    $url = 'https://ghasedak24.com/train/reservation/'.rawurlencode((string)$ticketId).'/0';
 
     // تبدیل اطلاعات مسافران به فرمت مورد نیاز
     $formattedPassengers = [];
@@ -2031,7 +2413,7 @@ function makeReservation($ticketId, $passengers, $user, $coupe)
             'return_food' => '',
             'ageType' => $passenger['passenger_type'] == 0 ? 'adult' : ($passenger['passenger_type'] == 1 ? 'child' : 'infant'),
             'isForeign' => false,
-            'isWheelchairOrdered' => false,
+            'isWheelchairOrdered' => (bool) ($passenger['wheelchair'] ?? false),
             'errors' => []
         ];
     }
@@ -2041,7 +2423,7 @@ function makeReservation($ticketId, $passengers, $user, $coupe)
         'user' => [
             'fullName' => $user['fullName'],
             'email' => $user['email'],
-            'mobileNumber' => '0' . $user['mobileNumber']
+            'mobileNumber' => bookingMobileNumber((string)$user['mobileNumber'])
         ],
         'coupe' => $coupe,
         'safarmarketId' => ''
@@ -2051,6 +2433,8 @@ function makeReservation($ticketId, $passengers, $user, $coupe)
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
     curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($postData));
     curl_setopt($ch, CURLOPT_HTTPHEADER, [
         'accept: application/json',
@@ -2061,26 +2445,44 @@ function makeReservation($ticketId, $passengers, $user, $coupe)
     ]);
 
     $response = curl_exec($ch);
+    $httpStatus=(int)curl_getinfo($ch,CURLINFO_HTTP_CODE);
     curl_close($ch);
 
-    return json_decode($response, true);
+    return is_string($response) && $httpStatus>=200 && $httpStatus<300 ? json_decode($response,true) : null;
 }
 
 function modifyTicketMessage($message, $userTrip, $ticket, $lists)
 {
+    $callbackDb = null;
     $keyboard = [
         [
-            ['text' => 'تهیه‌ی بلیط', 'url' => 'https://ghasedak24.com/train/reservation/' . $ticket['id'] . '/0/' . $userTrip['count'] . '-0-0/' . $userTrip['coupe']]
+            ['text' => 'تهیه‌ی بلیط', 'url' => 'https://ghasedak24.com/train/reservation/' . rawurlencode((string)$ticket['id']) . '/0/' . min((int) $userTrip['count'], ticketAvailableSeats($ticket)) . '-0-0/' . $userTrip['coupe']]
         ]
     ];
+    $keyboard[] = [['text'=>'مدیریت قطارهای هشدار', 'callback_data'=>'train_follow_' . $userTrip['id']]];
+    $keyboard[] = [['text'=>'دیگه این قطار رو نمی‌خوام',
+        'callback_data'=>'train_mute_' . $userTrip['id'] . '_' . substr(trainFollowKey($ticket), 0, 24)]];
+    $keyboard[] = [['text'=>'فیلترهای این سفر', 'callback_data'=>'trip_settings_' . $userTrip['id']]];
+    $keyboard[] = [['text'=>'فقط اعلان فرصت خرید','callback_data'=>'ts:'.$userTrip['id'].':summary']];
+    $callbackDb=initDatabase();
+    $keyboard[]=[['text'=>'رزرو گروهی با لیست مسافران','callback_data'=>ticketListPickerCallback($callbackDb,$userTrip,$ticket)]];
 
     // اضافه کردن دکمه برای هر لیست
     foreach ($lists as $list) {
+        if ((int)$list['member_count']<1 || ($list['seat_count'] ?? $list['member_count']) > ticketAvailableSeats($ticket)) {
+            continue;
+        }
         $member_count = toPersianNumbers($list['member_count']);
+        $legacyCallback = "reserve_list_{$list['id']}_{$ticket['id']}_{$userTrip['coupe']}";
+        $callback = $legacyCallback;
+        if (strlen($legacyCallback)>64 || strpos((string)$ticket['id'],'_')!==false) {
+            $callbackDb = $callbackDb ?? initDatabase();
+            $callback = ticketReservationCallback($callbackDb,(string)$userTrip['chat_id'],(int)$list['id'],(string)$ticket['id'],(int)$userTrip['coupe']);
+        }
         $keyboard[] = [
             [
                 'text' => "رزرو برای لیست {$list['name']} ({$member_count} نفر)",
-                'callback_data' => "reserve_list_{$list['id']}_{$ticket['id']}_{$userTrip['coupe']}"
+                'callback_data' => $callback
             ]
         ];
     }
@@ -2099,20 +2501,30 @@ function handleListReservation($callback_data, $chat_id)
     // file_put_contents('debug.log', "Starting handleListReservation with data: " . $callback_data . "\n", FILE_APPEND);
 
     // استخراج شناسه لیست و بلیط
+    $group = str_starts_with($callback_data, 'reserve_group_');
+    $usesToken = $group || str_starts_with($callback_data, 'reserve_token_');
+    $db = $usesToken ? initDatabase() : null;
+    $resolved = $db ? resolveTicketReservation($db, (string) $chat_id, $callback_data) : null;
     $parts = explode('_', $callback_data);
-    if (count($parts) !== 5) {
+    if ($resolved === null && ($usesToken || count($parts) !== 5)) {
         file_put_contents('debug.log', "Invalid callback data format\n", FILE_APPEND);
-        return "⚠️ خطا: فرمت داده نامعتبر است";
+        return sendMessage($chat_id,'دکمهٔ رزرو منقضی شده یا معتبر نیست. از پیام تازهٔ بلیط دوباره اقدام کن.',null,true,null);
+    }
+    if ($group) {
+        require_once __DIR__.'/passenger_app.php';
+        if (!peopleConfirmBooking($db, (string) $chat_id, $resolved, $callback_data)) {
+            return sendMessage($chat_id, 'لیست یا مشخصات مسافران تغییر کرده است. لیست را دوباره از پیام بلیت انتخاب کن.', null, true, null);
+        }
     }
 
-    $list_id = $parts[2];
-    $ticket_id = $parts[3];
-    $coupe_data = $parts[4];
+    $list_id = $resolved['list_id'] ?? $parts[2];
+    $ticket_id = $resolved['ticket_id'] ?? $parts[3];
+    $coupe_data = $resolved['coupe'] ?? $parts[4];
 
     // دریافت لیست مسافران
     $travelers = getTravelersFromList($list_id, $chat_id);
     if (empty($travelers)) {
-        return "⚠️ خطا در دریافت اطلاعات مسافران";
+        return sendMessage($chat_id,'این لیست مسافر معتبر ندارد. لیست مسافران را ویرایش کن و از پیام بلیط دوباره رزرو را بزن.',null,true,null);
     }
 
 
@@ -2198,34 +2610,39 @@ function handleFoodSelection($callback_data, $chat_id, $callback_query_id = null
 function completeReservation($chat_id)
 {
     $session = getReservationSession($chat_id);
+    if (!$session || !isset($session['list_id'],$session['ticket_id'],$session['coupe'])) {
+        return sendMessage($chat_id,'اطلاعات این رزرو دیگر در دسترس نیست. از پیام بلیط دوباره شروع کن.',null,true,null);
+    }
     $user = getPrivateInfo($chat_id);
+    if (!$user || empty($user['fullName']) || empty($user['mobileNumber'])) {
+        return sendMessage($chat_id,'برای ادامهٔ رزرو، اطلاعات تماس را تکمیل کن و سپس از پیام بلیط دوباره رزرو را بزن.',
+            ['inline_keyboard'=>[[['text'=>'تکمیل اطلاعات تماس','callback_data'=>'add_private_info']]]],true,null);
+    }
     $travelers = getTravelersWithFood($chat_id, $session['list_id']);
+    if (!$travelers) {
+        return sendMessage($chat_id,'مسافران این رزرو پیدا نشدند. لیست را بررسی کن و دوباره اقدام کن.',null,true,null);
+    }
 
     $result = makeReservation($session['ticket_id'], $travelers, $user, $session['coupe']);
 
-    $keyboard = [
-        [
-            ['text' => 'پرداخت و تهیه‌ی بلیط', 'url' => 'https://ghasedak24.com/train/confirm/' . $result['rsid']]
-        ]
-    ];
-
-    $replyMarkup = ['inline_keyboard' => $keyboard];
-
-    if ($result['status'] === 'success') {
+    $replyMarkup = null;
+    if (is_array($result) && ($result['status'] ?? null) === 'success'
+        && is_string($result['rsid'] ?? null) && trim($result['rsid']) !== '') {
+        $replyMarkup = ['inline_keyboard'=>[[['text'=>'پرداخت و تهیه‌ی بلیط',
+            'url'=>'https://ghasedak24.com/train/confirm/'.rawurlencode($result['rsid'])]]]];
         $message = "خب خب خب ...\n"
             . "خدا رو شکر تونستیم اطلاعات شما رو ثبت کنیم 🤲😊\n"
             . "حالا کافیه برای پرداخت هزینه‌ی بلیط و نهایی شدن خرید، از گزینه‌ی پایین این پیام استفاده کنین 👇\n"
             . "دقت کنین که تا پرداخت نشه، بلیطی به نام شما صادر نمی‌شه 🙈";
     } else {
-        $message = "ای وای! نتونستیم اطلاعاتتون رو \n"
-            . "لطفاً دوباره تلاش کنید یا با پشتیبانی تماس بگیرید.";
+        $message = 'رزرو انجام نشد؛ ممکن است ظرفیت یا قیمت تغییر کرده باشد. از پیام تازهٔ بلیط دوباره اقدام کن.';
     }
 
     // پاک کردن اطلاعات موقت و سشن
     clearTemporaryFoodSelections($chat_id, $session['list_id']);
     clearReservationSession($chat_id);
 
-    return sendMessage($chat_id, $message, $replyMarkup);
+    return sendMessage($chat_id, $message, $replyMarkup,true,null);
 }
 
 // توابع کمکی برای مدیریت سشن
@@ -2269,9 +2686,7 @@ function clearReservationSession($chat_id)
 
 function answerCallbackQuery($callback_query_id, $text, $show_alert = false)
 {
-    global $telegram_api;
-
-    $url = $telegram_api . "/answerCallbackQuery";
+    $url = botApiUrl('answerCallbackQuery');
 
     $postData = [
         'callback_query_id' => $callback_query_id,
@@ -2284,6 +2699,8 @@ function answerCallbackQuery($callback_query_id, $text, $show_alert = false)
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($postData));
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 10);
 
     $response = curl_exec($ch);
     curl_close($ch);
@@ -2292,10 +2709,9 @@ function answerCallbackQuery($callback_query_id, $text, $show_alert = false)
 }
 
 // برای راحتی کار، یک تابع هم برای آپدیت پیام‌های قبلی می‌سازیم
-function editMessage($chat_id, $message_id, $text, $reply_markup = null, $isPersian = true)
+function editMessage($chat_id, $message_id, $text, $reply_markup = null, $isPersian = true, $parseMode = 'Markdown')
 {
-    $botToken = $GLOBALS['botToken'];
-    $url = "https://api.telegram.org/bot$botToken/editMessageText";
+    $url = botApiUrl('editMessageText');
 
     if ($isPersian) {
         $text = toPersianNumbers($text);
@@ -2305,8 +2721,10 @@ function editMessage($chat_id, $message_id, $text, $reply_markup = null, $isPers
         'chat_id' => $chat_id,
         'message_id' => $message_id,
         'text' => $text,
-        'parse_mode' => 'Markdown'
     ];
+    if ($parseMode !== null) {
+        $postData['parse_mode'] = $parseMode;
+    }
 
     if ($reply_markup !== null) {
         $postData['reply_markup'] = json_encode($reply_markup);
@@ -2317,6 +2735,8 @@ function editMessage($chat_id, $message_id, $text, $reply_markup = null, $isPers
     curl_setopt($ch, CURLOPT_POST, true);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
     curl_setopt($ch, CURLOPT_POSTFIELDS, $postData);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 30);
 
     $response = curl_exec($ch);
     curl_close($ch);
@@ -2388,14 +2808,21 @@ function removeTravelerList($chat_id, $list_id)
 function getMainMenuKeyboard($chat_id)
 {
     $keyboard = [
-        [['text' => 'تنظیم سفر', 'web_app' => ['url' => 'https://botstorage.s3.ir-thr-at1.arvanstorage.ir/telegram-route.html']], ['text' => 'نمایش سفرها']],
+        [['text' => 'تنظیم سفر', 'web_app' => ['url' => routeWebAppUrl()]], ['text' => 'نمایش سفرها']],
+        [['text'=>'مدیریت هشدارها']],
         [['text' => 'مسافران سابق'], ['text' => 'لیست‌های مسافران']],
         [['text' => 'اطلاعات شخصی']]
     ];
+    if (!botIsBale()) { $keyboard[3][] = ['text'=>'تنظیمات ربات']; }
+
+    if (trainMiniAppUrl() !== null) {
+        // Inline launchers provide signed initData; reply-keyboard web apps do not.
+        $keyboard[0][0] = ['text'=>'تنظیم سفر'];
+    }
 
     // اگر کاربر ادمین است دکمه ارسال پیام همگانی اضافه می‌شود
     if ($chat_id == $GLOBALS['adminChatId']) {
-        $keyboard[] = [['text' => 'ارسال پیام همگانی']];
+        $keyboard[] = [['text' => 'ارسال پیام همگانی'],['text'=>'وضعیت ارسال همگانی']];
     }
 
     return [
@@ -2494,12 +2921,14 @@ function addTravelerToList($chat_id, $list_id, $traveler_id)
 
 function startAddingPrivateInfo($chat_id)
 {
+    if(sendPassengerMiniAppEntry($chat_id,'contact')){clearUserState($chat_id);return;}
     setUserState($chat_id, 'awaiting_name');
     sendMessage($chat_id, "📝 لطفاً نام و نام خانوادگی خود را وارد کنید:");
 }
 
 function startEditingPrivateInfo($chat_id)
 {
+    if(sendPassengerMiniAppEntry($chat_id,'contact')){clearUserState($chat_id);return;}
     $db = initDatabase();
     $stmt = $db->prepare("SELECT person_name, phone_number, email FROM private_info WHERE chat_id = :chat_id");
     $stmt->bindValue(':chat_id', $chat_id, SQLITE3_TEXT);
@@ -2536,7 +2965,7 @@ function getPrivateInfo($chat_id)
     return [
         'fullName' => isset($userData['person_name']) ? $userData['person_name'] : '',
         'email' => isset($userData['email']) ? $userData['email'] : '',
-        'mobileNumber' => isset($userData['phone_number']) ? $userData['phone_number'] : ''
+        'mobileNumber' => bookingMobileNumber((string)($userData['phone_number'] ?? ''))
     ];
 }
 
@@ -2578,8 +3007,7 @@ function handleInlineQuery($inlineQuery)
         'cache_time' => 5000
     ];
 
-    $botToken = $GLOBALS['botToken'];
-    $url = "https://api.telegram.org/bot$botToken/answerInlineQuery";
+    $url = botApiUrl('answerInlineQuery');
 
     // استفاده از cURL برای ارسال درخواست به صورت POST
     $ch = curl_init($url);
@@ -2634,42 +3062,36 @@ function getAvailableRoutesFromJson($jsonPath)
 }
 
 // تابع ارسال پیام به همه کاربرهای تأیید شده
-function broadcastMessage($message, $chat_id)
+function broadcastMessage($message, $chat_id, ?string $requestKey=null)
 {
-    if ($chat_id == $GLOBALS['adminChatId']) {
-        // اتصال به دیتابیس اصلی برای گرفتن کاربران تایید شده
-        $db = initDatabase();
-
-        // دریافت chat_id های تایید شده
-        $stmt = $db->query("SELECT chat_id FROM users WHERE approved = 1");
-
-        // اتصال به دیتابیس صف پیام‌ها
-        $queueDb = initQueueDatabase();  // اتصال به دیتابیس جدید
-        while ($row = $stmt->fetchArray(SQLITE3_ASSOC)) {
-            $chatId = $row['chat_id'];
-
-            // درج پیام‌ها به جدول صف در دیتابیس جدید
-            $insert = $queueDb->prepare("INSERT INTO message_queue (chat_id, message, sent) VALUES (:chat_id, :message, 0)");
-            $insert->bindValue(':chat_id', $chatId, SQLITE3_TEXT);  // تغییر نوع به SQLITE3_TEXT چون chat_id یک رشته است
-            $insert->bindValue(':message', $message, SQLITE3_TEXT);
-            $insert->execute();
-        }
-
-        // بستن دیتابیس‌ها
-        $db->close();
-        $queueDb->close();
-
-        // پیام تایید به ادمین
-        sendMessage($chat_id, "پیام‌ها در صف ارسال قرار گرفتند و به مرور ارسال خواهند شد.");
+    if ($chat_id != $GLOBALS['adminChatId']) { return null; }
+    try {
+        $queue=new BroadcastQueue(initQueueDatabase());
+        $result=$queue->enqueue((string)$message,getApprovedUsers(),$requestKey);
+        sendMessage($chat_id,'ارسال همگانی شمارهٔ '.$result['id'].' برای '.$result['recipients'].' کاربر در صف ثبت شد. نتیجه را از «وضعیت ارسال همگانی» ببین.',null,true,null);
+        return $result;
+    }catch(Throwable $error){
+        error_log('Broadcast enqueue failed: '.get_class($error));
+        sendMessage($chat_id,'ثبت ارسال همگانی انجام نشد؛ دوباره تلاش کن.',null,true,null);
+        return null;
     }
 }
 
-
+function showBroadcastStatus($chatId): void
+{
+    if($chatId!=$GLOBALS['adminChatId']){return;}
+    $queue=new BroadcastQueue(initQueueDatabase());$summary=$queue->latestSummary();
+    $backlog=$queue->backlogSummary();
+    $message=$summary?'ارسال همگانی شمارهٔ '.$summary['id']."\nگیرنده‌ها: ".$summary['recipient_count']."\nتحویل به تلگرام: ".$summary['sent']."\nدر انتظار یا تلاش مجدد: ".$summary['pending']."\nارسال ناممکن: ".$summary['failed']."\nتوقف به دلیل لغو تأیید کاربر: ".$summary['skipped']:'هنوز ارسال همگانی جدیدی ثبت نشده است.';
+    foreach($summary['errors']??[]as$error){$message.="\nخطای ".$error['error_code'].': '.$error['recipients'].' گیرنده';}
+    $message.="\nکل صف، شامل پیام‌های قدیمی: ".$backlog['pending'].' پیام در انتظار و '.$backlog['failed'].' پیام ناموفق';
+    sendMessage($chatId,$message,null,true,null);
+}
 
 function translateRoute($route)
 {
     // خواندن داده از فایل JSON
-    $jsonFile = "train_cities_large.json";
+    $jsonFile = is_file(__DIR__.'/train_cities_large.json') ? __DIR__.'/train_cities_large.json' : __DIR__.'/train_cities.json';
     if (!file_exists($jsonFile)) {
         return "JSON file not found";
     }
@@ -2702,7 +3124,7 @@ function translateRoute($route)
 function findRoute($route)
 {
 
-    $jsonFile = "train_cities_large.json";
+    $jsonFile = is_file(__DIR__.'/train_cities_large.json') ? __DIR__.'/train_cities_large.json' : __DIR__.'/train_cities.json';
 
     // خواندن داده از فایل JSON
     if (!file_exists($jsonFile)) {
