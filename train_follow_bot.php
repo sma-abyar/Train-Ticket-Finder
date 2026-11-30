@@ -69,7 +69,6 @@ function followPickerData(SQLite3 $db, array $trip, bool $refresh = false): arra
 
 function trainMiniAppUrl(string $view = 'create', ?int $tripId = null): ?string
 {
-    if (botIsBale()) { return null; }
     $base = trim((string) ($_ENV['MINI_APP_URL'] ?? ''));
     if ($base === '') {
         $legacy = trim((string) ($_ENV['ALERTS_WEB_APP_URL'] ?? ''));

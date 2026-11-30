@@ -7,14 +7,8 @@ require_once __DIR__.'/miniapp_assets.php';
 if (serveMiniAppAsset()) { exit; }
 
 if (!isset($_GET['api'])) {
-    if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
-        http_response_code(405);
-        exit;
-    }
-    header('Content-Type: text/html; charset=utf-8');
-    header("Content-Security-Policy: default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org");
     // Keep previously sent links valid while using the same unified interface.
-    readfile(__DIR__ . '/telegram-app.html');
+    serveMiniAppPage();
     exit;
 }
 
@@ -35,10 +29,8 @@ try {
     chdir(__DIR__);
     define('TRAIN_TICKET_BOT_LIBRARY_ONLY', true);
     require __DIR__ . '/bot.php';
-    if (botIsBale()) { throw new RuntimeException('این مینی‌اپ برای نصب تلگرام است.', 404); }
     require_once __DIR__ . '/telegram_webapp_auth.php';
-    $chatId = telegramWebAppUser($body['init_data'], $GLOBALS['botToken']);
-    $db = initDatabase();
+    [$db,$chatId] = openMiniAppAccount($body['init_data']);
     $trip = ownedFollowTrip($db, $body['trip_id'], $chatId);
     $action = $body['action'] ?? 'load';
     if ($action === 'save') {
@@ -54,7 +46,7 @@ try {
     }
     echo json_encode(['ok'=>true, 'data'=>followPickerData($db, $trip, $action === 'refresh')], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 } catch (Throwable $error) {
-    $code = in_array($error->getCode(), [400,401,404,405,409,413,503], true) ? $error->getCode() : 500;
+    $code = in_array($error->getCode(), [400,401,403,404,405,409,413,503], true) ? $error->getCode() : 500;
     if ($error instanceof JsonException) {
         $code = 400;
     }

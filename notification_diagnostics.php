@@ -42,7 +42,7 @@ function ticketCronProbeResult(): ?array
     ])):null;
 }
 
-/** Caller must first verify trip ownership with signed Telegram initData. No API calls. */
+/** Caller must first verify trip ownership with signed Mini App initData. No API calls. */
 function ticketNotificationDiagnostics(SQLite3 $db, array $trip, ?int $now=null): array
 {
     $now=$now??time();$id=(int)$trip['id'];

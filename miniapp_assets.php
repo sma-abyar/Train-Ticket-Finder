@@ -1,5 +1,30 @@
 <?php
 
+function serveMiniAppPage(): void
+{
+    if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+        http_response_code(405);
+        return;
+    }
+    require_once __DIR__ . '/bot_environment.php';
+    try {
+        if (is_file(__DIR__ . '/.env')) {
+            loadEnv(__DIR__ . '/.env');
+        }
+        $bale = botPlatform() === 'bale';
+    } catch (Throwable $error) {
+        http_response_code(503);
+        return;
+    }
+    $sdk = $bale ? 'https://tapi.bale.ai' : 'https://telegram.org';
+    $frames = $bale ? 'https://*.bale.ai' : 'https://web.telegram.org https://*.telegram.org';
+    $baleFrames = $bale ? " frame-src https://*.bale.ai;" : '';
+    header('Content-Type: text/html; charset=utf-8');
+    header("Content-Security-Policy: default-src 'self'; script-src 'self' $sdk; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none';{$baleFrames} frame-ancestors 'self' $frames");
+    $page = file_get_contents(__DIR__ . '/telegram-app.html');
+    echo $bale ? str_replace('https://telegram.org/js/telegram-web-app.js', $sdk . '/miniapp.js', $page) : $page;
+}
+
 /** Public UI assets only. Do not turn this into an arbitrary file reader. */
 function serveMiniAppAsset(): bool
 {

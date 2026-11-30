@@ -56,15 +56,22 @@ async function fixture(auth=true,options={}){
     else data=catalog;return {ok:true,status:200,json:async()=>({ok:true,data:structuredClone(data)})};};
   let confirmAnswer=true;const confirmations=[];
   const backButton={isVisible:false,handler:null,registrations:0,show(){this.isVisible=true;},hide(){this.isVisible=false;},onClick(handler){this.handler=handler;this.registrations++;}};
-  const window={TrainCalendar:C,Telegram:{WebApp:{initData:auth?'signed':'',BackButton:options.noNativeBack?undefined:backButton,ready(){},expand(){},enableClosingConfirmation(){},disableClosingConfirmation(){}}},matchMedia:()=>({matches:false}),scrollTo(){},confirm:message=>{confirmations.push(message);return confirmAnswer;},addEventListener(){}};
+  const webApp={initData:auth?'signed':'',BackButton:options.noNativeBack?undefined:backButton,ready(){},expand(){},enableClosingConfirmation(){},disableClosingConfirmation(){}};
+  const window={TrainCalendar:C,[options.platform||'Telegram']:{WebApp:webApp},matchMedia:()=>({matches:false}),scrollTo(){},confirm:message=>{confirmations.push(message);return confirmAnswer;},addEventListener(){}};
   vm.runInNewContext(fs.readFileSync(require.resolve('../telegram-app.js'),'utf8'),{window,document,location:{href:'https://example.test/telegram-app.php',search:options.search||''},fetch,URL,URLSearchParams,crypto,sessionStorage:storage,localStorage:storage,AbortController,setTimeout,clearTimeout,Uint8Array,Intl,Date:FakeDate,console});
   await flush();return {els,calls,quotas,modes,nav,backButton,holdAction:action=>{heldAction=action;waitAction=new Promise(resolve=>{releaseAction=resolve;});return ()=>releaseAction();},back:()=>backButton.handler(),confirm:answer=>{confirmAnswer=answer;},confirmations,advance:ms=>{fakeNow+=ms;docEvents.visibilitychange();},serverSelection:keys=>{Object.assign(catalog,{mode:'selected',selected:keys,revision:catalog.revision+1});},offline:()=>{offline=2;},ambiguous:()=>{ambiguous=true;},fail:(status=409)=>{fail={status,message:'Concurrent edit'};},failInitial:()=>{initialFailure=true;},holdInitial:()=>{waitInitial=new Promise(resolve=>{releaseInitial=resolve;});return ()=>releaseInitial();},holdSwitch:()=>{waitSwitch=new Promise(resolve=>{releaseSwitch=resolve;});return ()=>releaseSwitch();},hold:()=>{waitCreate=new Promise(resolve=>{releaseCreate=resolve;});return ()=>releaseCreate();}};
 }
 const submit=ui=>ui.els['trip-form'].events.submit({preventDefault(){}});
 function choose(ui,target,name){ui.els[target].onclick();ui.els['city-list'].children.find(e=>e.textContent===name).onclick();}
 (async()=>{
-  const noAuth=await fixture(false);assert.equal(noAuth.calls.length,0);assert.match(noAuth.els.notice.textContent,/تلگرام/);
+  const noAuth=await fixture(false);assert.equal(noAuth.calls.length,0);assert.match(noAuth.els.notice.textContent,/داخل ربات/);
   assert.equal(noAuth.els.loading.hidden,true);assert.equal(noAuth.els['bottom-navigation'].hidden,true);
+  const bale=await fixture(true,{platform:'Bale',search:'?view=alerts&trip_id=1'});
+  assert.equal(bale.els.main.hidden,false);
+  assert.equal(bale.els['alerts-view'].hidden,false);
+  assert.equal(bale.backButton.registrations,1);
+  assert.ok(bale.els['train-list'].children[1].children[1].children.some(e=>e.textContent.includes('محدودیت بله')));
+  bale.back();assert.equal(bale.els['trips-view'].hidden,false);
   let releaseBoot;const bootstrapGate=new Promise(resolve=>{releaseBoot=resolve;}),starting=await fixture(true,{bootstrapGate});
   assert.equal(starting.els.loading.hidden,false);assert.equal(starting.els.main.hidden,true);assert.equal(starting.els['bottom-navigation'].hidden,true,'Startup cannot expose unready navigation');releaseBoot();await flush();assert.equal(starting.els.loading.hidden,true);assert.equal(starting.els.main.hidden,false);assert.equal(starting.els['bottom-navigation'].hidden,false);
   const failedBoot=await fixture(true,{failBootstrap:true});assert.equal(failedBoot.els.loading.hidden,true);assert.equal(failedBoot.els['retry-start'].hidden,false);await failedBoot.els['retry-start'].onclick();assert.equal(failedBoot.els.main.hidden,false);assert.equal(failedBoot.els['retry-start'].hidden,true);

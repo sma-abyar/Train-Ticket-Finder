@@ -42,6 +42,7 @@ try {
         copy($root . '/' . $file, $temp . '/' . $file);
     }
     copy($root.'/trip_summary.php', $temp.'/trip_summary.php');
+    copy($root.'/bot_environment.php', $temp.'/bot_environment.php');
     mkdir($temp.'/fonts');mkdir($temp.'/fonts/webfonts');
     copy($root.'/fonts/webfonts/Vazirmatn[wght].woff2',$temp.'/fonts/webfonts/Vazirmatn[wght].woff2');
     // Real rate limiting is verified with an injected clock in unit tests; keep
@@ -393,12 +394,12 @@ storeTrainCatalog($db, TicketSearchBatch::payload($trip), $tickets);
 file_put_contents(__DIR__.'/override-search.json', json_encode(['data'=>['status'=>'success','data'=>['departure'=>$tickets]]], JSON_UNESCAPED_UNICODE));
 PHP);
     runPhp(array_merge($php, [$temp . '/follow-scenario.php']), $temp);
-    $authFor = static function (int $id, int $age = 0): string {
+    $authFor = static function (int $id, int $age = 0, string $token = 'TEST'): string {
         $fields = ['auth_date'=>(string) (time()-$age), 'query_id'=>'mock-query', 'user'=>json_encode(['id'=>$id,'first_name'=>'Test'])];
         ksort($fields, SORT_STRING);
         $check = [];
         foreach ($fields as $key=>$value) $check[] = "$key=$value";
-        $fields['hash'] = hash_hmac('sha256', implode("\n", $check), hash_hmac('sha256','TEST','WebAppData',true));
+        $fields['hash'] = hash_hmac('sha256', implode("\n", $check), hash_hmac('sha256',$token,'WebAppData',true));
         return http_build_query($fields);
     };
     // Keep the app server separate so real outbound cURL can reach the mock API.
@@ -1006,6 +1007,7 @@ PHP);
     require __DIR__.'/bale_integration.php';
 } finally {
     if (isset($db) && $db instanceof SQLite3) { try { $db->close(); } catch (Throwable $ignored) {} }
+    if (isset($baleDb) && $baleDb instanceof SQLite3) { try { $baleDb->close(); } catch (Throwable $ignored) {} }
     if (is_resource($appServer)) { proc_terminate($appServer); proc_close($appServer); }
     if (is_resource($server)) {
         proc_terminate($server);

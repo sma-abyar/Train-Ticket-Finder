@@ -1,6 +1,8 @@
 (function () {
   'use strict';
-  const C=window.TrainCalendar, tg=window.Telegram?.WebApp, $=id=>document.getElementById(id);
+  const baleApp=window.Bale?.WebApp;
+  const C=window.TrainCalendar, webApp=baleApp??window.Telegram?.WebApp, $=id=>document.getElementById(id);
+  const platformName=baleApp?'بله':'تلگرام';
   const fa=n=>String(n).replace(/\d/g,d=>'۰۱۲۳۴۵۶۷۸۹'[d]);
   const en=s=>String(s).replace(/[۰-۹٠-٩]/g,c=>String(c.charCodeAt(0)>1775?c.charCodeAt(0)-1776:c.charCodeAt(0)-1632));
   const norm=s=>en(s).normalize('NFC').replace(/[يى]/g,'ی').replace(/ك/g,'ک').replace(/[ـ\u064B-\u065F\s‌‍]/g,'').toLowerCase();
@@ -79,9 +81,9 @@
   const modeLabel=trip=>trip.mode==='except'&&Number.isInteger(trip.excluded_count)?fa(trip.excluded_count)+' قطار خاموش'
     :trip.mode==='selected'&&Number.isInteger(trip.selected_count)?fa(trip.selected_count)+' قطار انتخابی'
     :({all:'همه روشن',except:'چند قطار خاموش',selected:'قطارهای انتخابی',none:'هشدار خاموش'}[trip.mode]||'همه روشن');
-  let theme=tg?.colorScheme||(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
+  let theme=webApp?.colorScheme||(window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light');
   try{theme=localStorage.getItem('hamsafar-theme')||theme;}catch(_){}if(!['light','dark'].includes(theme))theme='light';
-  function applyTheme(){document.documentElement.dataset.theme=theme;tg?.setHeaderColor?.(theme==='dark'?'#202329':'#ffffff');tg?.setBackgroundColor?.(theme==='dark'?'#202329':'#ffffff');}
+  function applyTheme(){document.documentElement.dataset.theme=theme;webApp?.setHeaderColor?.(theme==='dark'?'#202329':'#ffffff');webApp?.setBackgroundColor?.(theme==='dark'?'#202329':'#ffffff');}
   applyTheme();$('theme-toggle').onclick=()=>{theme=theme==='dark'?'light':'dark';applyTheme();try{localStorage.setItem('hamsafar-theme',theme);}catch(_){}};
   function notice(text,error=false){if(error)showCompletion();$('notice').textContent=text;$('notice').className='notice'+(error?' error':'');$('notice').hidden=!text;}
   function showCompletion(text=''){
@@ -103,10 +105,10 @@
     document.querySelectorAll('#continue,#save-alerts,#refresh-trains').forEach(b=>b.disabled=value);document.querySelectorAll('.train-control input,[name=alert-mode]').forEach(input=>input.disabled=value);document.querySelectorAll('[data-nav]').forEach(b=>b.disabled=value);
   }
   async function api(action,extra={}){
-    if(!tg?.initData)throw new Error('برای ورود امن، مینی‌اپ را از دکمهٔ داخل ربات باز کن.');
+    if(!webApp?.initData)throw new Error('برای ورود امن، مینی‌اپ را از دکمهٔ داخل ربات باز کن.');
     const controller=new AbortController(), timer=setTimeout(()=>controller.abort(),40000);
     try{
-      const response=await fetch(new URL('telegram-app.php?api=1',location.href),{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',credentials:'same-origin',signal:controller.signal,body:JSON.stringify({action,init_data:tg.initData,...extra})});
+      const response=await fetch(new URL('telegram-app.php?api=1',location.href),{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',credentials:'same-origin',signal:controller.signal,body:JSON.stringify({action,init_data:webApp.initData,...extra})});
       const result=await response.json();
       if(!response.ok||!result.ok){const error=new Error(result.error||'ارتباط برقرار نشد؛ دوباره تلاش کن.');error.status=response.status;throw error;}
       return result.data;
@@ -120,7 +122,7 @@
     return day?weekdays[day.weekday]+'، '+dateText(value):dateText(value);
   }
   function routeText(trip=draft){if(trip.route)return trip.route_title;return `${cityName(trip.origin)} به ${cityName(trip.destination)}`;}
-  function storageKey(){return 'hamsafar-draft-v1-'+boot.user_id;}
+  function storageKey(){return 'hamsafar-draft-v1-'+(baleApp?'bale-':'')+boot.user_id;}
   function persist(){if(editTrip)return;try{sessionStorage.setItem(storageKey(),JSON.stringify({draft,requestId,lockedPayload,fields:draftFields}));}catch(_){} }
   function restore(){try{const state=JSON.parse(sessionStorage.getItem(storageKey()));if(state?.draft&&typeof state.draft==='object'){
     const t=state.draft;if(boot.cities.some(c=>c.code===t.origin))draft.origin=t.origin;if(boot.cities.some(c=>c.code===t.destination))draft.destination=t.destination;
@@ -159,7 +161,7 @@
     $('page-back-label').textContent=label||'';
     $('alerts-back').textContent=$('notification-report').hidden?returnLabel(alertsReturn):'بازگشت به قطارها';
     const hasDialog=modalIds.some(id=>$(id).open)||(view==='people'&&$('people-delete-dialog').open);
-    if(boot&&(label||view==='alerts'||hasDialog))tg?.BackButton?.show?.();else tg?.BackButton?.hide?.();
+    if(boot&&(label||view==='alerts'||hasDialog))webApp?.BackButton?.show?.();else webApp?.BackButton?.hide?.();
   }
   function closeDialog(id){
     if(busy)return;
@@ -189,7 +191,7 @@
     if(view==='create'){returnTo(createReturn);return;}
     if(view==='success'||inAlertPicker())returnTo(tripsScreen);
   }
-  function markClose(){if(tg?.enableClosingConfirmation){alertDirty||preferencesDirty||people?.isDirty()?tg.enableClosingConfirmation():tg.disableClosingConfirmation();}}
+  function markClose(){if(webApp?.enableClosingConfirmation){alertDirty||preferencesDirty||people?.isDirty()?webApp.enableClosingConfirmation():webApp.disableClosingConfirmation?.();}}
   function mayLeave(){return !alertDirty||window.confirm('ثبت تغییر آخر تأیید نشده است. خارج می‌شوی؟');}
   function showView(next,section=next,scrollTop=0){
     if(busy)return false;if(view==='alerts'&&next!=='alerts'&&!mayLeave())return false;
@@ -421,7 +423,7 @@
     renderTrips();setBusy(false);showView('success');$('success-summary').textContent=routeText(createdTrip)+' · '+dateText(createdTrip.date);$('success-approval').hidden=boot.approved;
     document.querySelector('#success-view h1').textContent=result.created?'سفر ثبت شد':'این سفر از قبل ثبت شده است';
     $('success-mode').textContent=createdTrip.mode==='none'?'هشدار این سفر خاموش است.':createdTrip.mode==='all'?'هشدار همهٔ قطارهای این سفر فعال است.':'انتخاب‌های قبلی هشدار این سفر حفظ شدند.';
-    void startInitialCheck(createdTrip.id);tg?.HapticFeedback?.notificationOccurred('success');
+    void startInitialCheck(createdTrip.id);webApp?.HapticFeedback?.notificationOccurred?.('success');
   }catch(error){formError(error.message);if(error.status===409&&editTrip){notice('تنظیمات هم‌زمان تغییر کرده؛ اطلاعاتت را نگه داشتیم. برای نسخهٔ تازه از سفرهای من دوباره باز کن.',true);}}finally{setBusy(false);}}
   async function startInitialCheck(tripId){
     const run=++initialCheckRun, current=()=>run===initialCheckRun&&createdTrip?.id===tripId;
@@ -523,8 +525,8 @@
       }
       if (item.send_error_code) {
         const error = document.createElement('p'); error.className = 'notification-reason delivery-error';
-        error.textContent = item.send_error_code === 429 ? 'ارسال در انتظار رفع محدودیت تلگرام است.'
-          : item.send_error_code === 403 ? 'تلگرام اجازهٔ ارسال نمی‌دهد؛ ربات را باز کن و /start بزن.' : 'آخرین ارسال ناموفق بود؛ دوباره بررسی می‌شود.';
+        error.textContent = item.send_error_code === 429 ? 'ارسال در انتظار رفع محدودیت '+platformName+' است.'
+          : item.send_error_code === 403 ? platformName+' اجازهٔ ارسال نمی‌دهد؛ ربات را باز کن و /start بزن.' : 'آخرین ارسال ناموفق بود؛ دوباره بررسی می‌شود.';
         body.append(error);
       }
       row.append(control,body); list.append(row);
@@ -545,7 +547,7 @@
     if (next.worker?.error) diagnostics.push('آخرین بررسی خودکار با خطا پایان یافته است.');
     if (next.last_poll && Number(next.last_poll.inventory_ok) === 0) diagnostics.push('دریافت از فروشنده ناموفق بود؛ موجودی نمایش‌داده‌شده از حافظه است.');
     const lastSent = next.detailed_alerts === false ? Number(next.summary_delivery?.last_success_at) : Math.max(0,...next.options.map(item => Number(item.last_sent_at) || 0));
-    if (lastSent) diagnostics.push('آخرین پذیرش پیام توسط تلگرام: ' + new Date(lastSent * 1000).toLocaleString('fa-IR'));
+    if (lastSent) diagnostics.push('آخرین پذیرش پیام توسط '+platformName+': '+new Date(lastSent * 1000).toLocaleString('fa-IR'));
     diagnostics.push(next.detailed_alerts === false ? 'فرصت خرید تازه اعلان دارد. تغییر ظرفیت و پایان موجودی در پیام خلاصهٔ سفر نمایش داده می‌شود.' : 'موجودشدن قطار، تغییر ظرفیت مطابق شرایط سفر و پایان موجودی اعلام‌شده پیام دارد. ظرفیت ثابت دوباره اعلام نمی‌شود.');
     diagnostics.push('به‌روزرسانی فهرست فقط موجودی را دریافت می‌کند؛ ارسال پیام در بررسی خودکار انجام می‌شود.');
     $('catalog-time').textContent = diagnostics.join('\n');
@@ -595,13 +597,13 @@
       pendingAlertOperation = null; alertSaveStatus = 'saved'; setCatalog(next);
       const trip = boot.trips.find(item => item.id === next.trip_id);
       if (trip) { trip.mode = next.mode; trip.revision = next.revision; trip.selected_count = next.selected.length; trip.excluded_count = (next.excluded || []).length; }
-      renderTrips(); tg?.HapticFeedback?.selectionChanged?.();
+      renderTrips(); webApp?.HapticFeedback?.selectionChanged?.();
     } catch (error) {
       alertSaveStatus = 'error';
       if (error.status === 401 || error.status === 404) {
         pendingAlertOperation = null; alertSyncUnknown = false; setCatalog(catalog); $('alert-controls').hidden = true;
         if (error.status === 404) { boot.trips = boot.trips.filter(item => item.id !== catalog.trip_id); renderTrips(); }
-        notice(error.status === 401 ? 'نشست تلگرام منقضی شده است. مینی‌اپ را ببند و از دکمهٔ ربات دوباره باز کن.' : 'این سفر دیگر فعال نیست. از فهرست سفرها مسیر دیگری را انتخاب کن.',true);
+        notice(error.status === 401 ? 'نشست '+platformName+' منقضی شده است. مینی‌اپ را ببند و از دکمهٔ ربات دوباره باز کن.' : 'این سفر دیگر فعال نیست. از فهرست سفرها مسیر دیگری را انتخاب کن.',true);
         return;
       }
       try {
@@ -647,7 +649,7 @@
         worker_never_ran:'هنوز اجرای کرون ثبت نشده است؛ فرمان و زمان‌بندی کرون را در پنل هاست بررسی کن.',worker_failed:'اجرای کرون خطا داشته است؛ مرحله و نسخهٔ PHP در گزارش آمده است.',
         cron_php_unsupported:'نسخهٔ PHP کرون باید حداقل ۸ باشد.',cron_sqlite_missing:'افزونهٔ SQLite در PHP کرون فعال نیست.',cron_curl_missing:'افزونهٔ cURL در PHP کرون فعال نیست.',
         worker_stalled:'اجرای کرون شروع شده ولی بیش از ۵ دقیقه پایانش ثبت نشده است.',worker_running:'کرون در حال اجراست.',worker_not_recent:'بیش از ۵ دقیقه از آخرین پایان کرون گذشته است.',
-        inventory_failed:'آخرین دریافت موجودی توسط کرون ناموفق بوده است.',telegram_send_failed:'آخرین ارسال به تلگرام ناموفق بوده؛ کد خطا در گزارش آمده است.',
+        inventory_failed:'آخرین دریافت موجودی توسط کرون ناموفق بوده است.',telegram_send_failed:'آخرین ارسال به '+platformName+' ناموفق بوده؛ کد خطا در گزارش آمده است.',
         trip_processing_failed:'بررسی این سفر با خطا پایان یافته؛ نوع خطا در گزارش آمده است و سفرهای دیگر ادامه دارند.',
         unchanged_selected_trains:'وضعیت قطارهای انتخابی ثابت بوده؛ هشدار تکراری ارسال نشده است.'};
       const messages=(report.issues||[]).map(issue=>labels[issue]||issue);
@@ -665,7 +667,7 @@
   }
   $('trip-form').addEventListener('submit',submit);$('page-back').onclick=$('alerts-back').onclick=goBack;
   $('edit-route').onclick=()=>{if(!busy){reviewingRoute=true;setStep(1);}};
-  tg?.BackButton?.onClick?.(goBack);
+  webApp?.BackButton?.onClick?.(goBack);
   $('origin').onclick=()=>openCity('origin');$('destination').onclick=()=>openCity('destination');
   $('swap').onclick=()=>{[draft.origin,draft.destination]=[draft.destination,draft.origin];persist();renderStations();};
   $('city-search').oninput=renderCities;
@@ -731,13 +733,13 @@
   const launch=new URLSearchParams(location.search);
   people=window.TrainPeople?.create({
     api,notice:showCompletion,bookingToken:launch.get('view')==='people'?launch.get('ticket'):null,
-    close:()=>tg?.close?.(),setWorking:value=>setBusy(value,'people'),
+    close:()=>webApp?.close?.(),setWorking:value=>setBusy(value,'people'),
     onChange:()=>{syncBack();markClose();}
   })||null;
-  async function init(){tg?.ready();tg?.expand();$('retry-start').hidden=true;$('loading').hidden=false;$('main').hidden=true;$('bottom-navigation').hidden=true;notice('');try{
-    if(!tg?.initData)throw new Error('این صفحه را از دکمهٔ «ثبت سفر» یا «سفرهای من» داخل ربات تلگرام باز کن تا ورودت تأیید شود.');
+  async function init(){webApp?.ready?.();webApp?.expand?.();$('retry-start').hidden=true;$('loading').hidden=false;$('main').hidden=true;$('bottom-navigation').hidden=true;notice('');try{
+    if(!webApp?.initData)throw new Error('این صفحه را از دکمهٔ «ثبت سفر» یا «سفرهای من» داخل ربات باز کن تا ورودت تأیید شود.');
     boot=await api('bootstrap');bootAt=Date.now();todayDate=new Date(boot.today+'T12:00:00Z');today=C.key(C.parts(todayDate));restore();[year,month]=(draft.date||today).split('-').map(Number);renderStations();renderQuick();renderCalendar();fillDraftFields();renderTrips();setStep(1);$('main').hidden=false;$('bottom-navigation').hidden=false;$('loading').hidden=true;
     const id=Number(launch.get('trip_id'));if(launch.get('view')==='people')await openPeople(launch.get('section')||'travelers');else if(id>0&&Number.isSafeInteger(id))await openAlerts(id);else if(launch.get('view')==='alerts')returnTo({view:'trips',section:'alerts',scrollTop:0});else if(launch.get('view')==='trips')returnTo(tripsScreen);else showView('create');
-  }catch(error){$('loading').hidden=true;$('retry-start').hidden=!tg?.initData;notice(error.message,true);}}
+  }catch(error){$('loading').hidden=true;$('retry-start').hidden=!webApp?.initData;notice(error.message,true);}}
   init();
 })();

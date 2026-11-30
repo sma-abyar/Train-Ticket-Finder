@@ -5,10 +5,7 @@ header('X-Content-Type-Options: nosniff');
 require_once __DIR__.'/miniapp_assets.php';
 if (serveMiniAppAsset()) { exit; }
 if (!isset($_GET['api'])) {
-    if ($_SERVER['REQUEST_METHOD'] !== 'GET') { http_response_code(405); exit; }
-    header('Content-Type: text/html; charset=utf-8');
-    header("Content-Security-Policy: default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; font-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org");
-    readfile(__DIR__ . '/telegram-app.html');
+    serveMiniAppPage();
     exit;
 }
 header('Content-Type: application/json; charset=utf-8');
@@ -21,11 +18,9 @@ try {
     chdir(__DIR__);
     define('TRAIN_TICKET_BOT_LIBRARY_ONLY', true);
     require __DIR__ . '/bot.php';
-    if (botIsBale()) { throw new RuntimeException('این مینی‌اپ برای نصب تلگرام است.', 404); }
     require_once __DIR__ . '/telegram_webapp_auth.php';
     require_once __DIR__ . '/trip_app.php';
-    $chat = telegramWebAppUser($body['init_data'], $GLOBALS['botToken']);
-    $db = initDatabase();
+    [$db,$chat] = openMiniAppAccount($body['init_data']);
     $action = $body['action'] ?? 'bootstrap';
     if (is_string($action) && str_starts_with($action,'people_')) {
         require_once __DIR__.'/passenger_app.php';
@@ -39,7 +34,7 @@ try {
         $trips = [];
         while ($row = $rows->fetchArray(SQLITE3_ASSOC)) { if (!isTripExpired($row['date'])) { $trips[] = miniAppTrip($row); } }
         $now = new DateTimeImmutable('now', new DateTimeZone('Asia/Tehran'));
-        $data = ['cities'=>miniAppCities(), 'today'=>$now->format('Y-m-d'), 'server_time'=>$now->getTimestamp(), 'user_id'=>$chat, 'approved'=>isUserApproved($chat), 'trips'=>$trips];
+        $data = ['cities'=>miniAppCities(), 'today'=>$now->format('Y-m-d'), 'server_time'=>$now->getTimestamp(), 'user_id'=>$chat, 'approved'=>isUserApproved($chat,$db), 'trips'=>$trips];
     } elseif ($action === 'create_trip') {
         $data = miniAppCreate($db, $chat, $body);
     } elseif ($action === 'initial_check') {
@@ -72,7 +67,7 @@ try {
     } else { throw new InvalidArgumentException('درخواست معتبر نیست.', 400); }
     echo json_encode(['ok'=>true, 'data'=>$data], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 } catch (Throwable $error) {
-    $code = in_array($error->getCode(), [400,401,404,405,409,413,503], true) ? $error->getCode() : 500;
+    $code = in_array($error->getCode(), [400,401,403,404,405,409,413,503], true) ? $error->getCode() : 500;
     if ($error instanceof JsonException) { $code = 400; }
     http_response_code($code);
     if ($code === 500) { error_log('Train mini app: '.$error->getMessage()); }

@@ -50,7 +50,7 @@ Train Ticket Finder checks train availability and sends notifications through Te
 
 Extract the same upload ZIP into each existing deployment directory. Keep each installation's bot token, webhook URL, and SQLite files. Use `BOT_PLATFORM=bale` in the Bale directory's `.env`. Telegram is the default and keeps admin approval and optional Rich messages. Bale registers users on first contact and sends plain summaries.
 
-Bale uses its route and date picker plus chat controls for travel preferences, passengers, booking and alerts. Set `BALE_ROUTE_URL` to the HTTPS address of the included `bale-route.html` if you host the picker yourself. Keep `train_cities.json` alongside it. To retain the legacy Bale denylist, set `BALE_BANNED_USER_IDS` to its comma-separated numeric IDs.
+Both platforms use the full Mini App for travel preferences, passengers, booking lists and alerts. Set `MINI_APP_URL` to the HTTPS address of `telegram-app.php` in the corresponding deployment directory. Each deployment serves its platform's SDK and verifies signed launch data with its own bot token. Send `/start` after uploading to refresh the chat keyboard. `BALE_ROUTE_URL` is the optional fallback picker for installs without the full Mini App configured. To retain the legacy Bale denylist, set `BALE_BANNED_USER_IDS` to its comma-separated numeric IDs.
 
 ## Scheduled ticket checks
 
@@ -204,7 +204,7 @@ scheduled monitoring always
 uses fresh API responses and never alerts from the catalog cache. Catalogs not
 updated for seven days are removed. Paused trips do not generate ticket searches.
 
-### Telegram Mini App deployment
+### Mini App deployment
 
 Upload `telegram-alerts.php`, `telegram-alerts.html`, `telegram-alerts.css`,
 `telegram-alerts.js` and the PHP helper files alongside `bot.php` on the existing
@@ -250,7 +250,7 @@ The redesigned train list uses independent on/off switches with immediate saving
 idempotent retries and server reconciliation after interrupted responses. See
 [the redesign and installation notes](MINI_APP_REDESIGN.md).
 
-The Telegram unified Mini App now handles complete trip creation (route, Jalali
+The unified Mini App handles complete trip creation (route, Jalali
 date, passengers, quota, coupe and optional local filters), owned trip preferences
 and train alert selection in one interface, including confirmed trip deletion.
 Trip-list and alert-list bot commands return one compact Mini App entry regardless
