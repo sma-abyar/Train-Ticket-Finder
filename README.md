@@ -246,6 +246,20 @@ its existing three-minute schedule. Both workers support local shared-host CGI
 execution and reject HTTP requests. Delivery failures and revoked approvals stay
 visible instead of being counted as successful sends.
 
+On Bale, confirmed blocked or missing recipients are paused for broadcasts and
+ticket polling until private contact, a successful delivery, or the admin command
+`/resume_delivery CHAT_ID`. This leaves configured bans intact. Failed campaigns
+are never replayed by this command. Opening the upgraded Bale queue retires old
+pending broadcast 404 retries without pausing those users because the old queue
+did not store API descriptions. Back up the databases before upgrading.
+
+For a Bale video broadcast, choose «ارسال پیام همگانی» in the admin private
+chat and forward one channel video with its caption. Check the admin-only
+preview. Select forward (with attribution), copy (without attribution), or
+cancel. Choosing a delivery mode queues the broadcast immediately. Keep the
+source message in the admin chat until delivery completes. The queue stores
+a message reference, not a video file. Text broadcasts still queue directly.
+
 The redesigned train list uses independent on/off switches with immediate saving,
 idempotent retries and server reconciliation after interrupted responses. See
 [the redesign and installation notes](MINI_APP_REDESIGN.md).

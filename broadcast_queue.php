@@ -6,7 +6,7 @@ require_once __DIR__.'/train_follows.php';
 function ensureBroadcastQueueSchema(SQLite3 $db): void
 {
     if(!$db->exec('CREATE TABLE IF NOT EXISTS message_queue(id INTEGER PRIMARY KEY AUTOINCREMENT,chat_id TEXT NOT NULL,message TEXT NOT NULL,sent INTEGER DEFAULT 0,created_at DATETIME DEFAULT CURRENT_TIMESTAMP)')){throw new RuntimeException($db->lastErrorMsg());}
-    $definitions=['broadcast_id'=>'INTEGER','part_index'=>'INTEGER NOT NULL DEFAULT 0','status'=>"TEXT NOT NULL DEFAULT 'pending'",
+    $definitions=['delivery_method'=>"TEXT NOT NULL DEFAULT 'sendMessage'",'broadcast_id'=>'INTEGER','part_index'=>'INTEGER NOT NULL DEFAULT 0','status'=>"TEXT NOT NULL DEFAULT 'pending'",
         'attempts'=>'INTEGER NOT NULL DEFAULT 0','next_attempt_at'=>'INTEGER NOT NULL DEFAULT 0','claim_token'=>'TEXT',
         'claimed_at'=>'INTEGER','last_attempt_at'=>'INTEGER','sent_at'=>'INTEGER','error_code'=>'INTEGER NOT NULL DEFAULT 0','error'=>"TEXT NOT NULL DEFAULT ''"];
     if(!$db->exec('BEGIN IMMEDIATE')){throw new RuntimeException($db->lastErrorMsg());}
@@ -22,6 +22,18 @@ function ensureBroadcastQueueSchema(SQLite3 $db): void
         ] as $sql){if(!$db->exec($sql)){throw new RuntimeException($db->lastErrorMsg());}}
         if(!$db->exec('COMMIT')){throw new RuntimeException($db->lastErrorMsg());}
     }catch(Throwable $error){$db->exec('ROLLBACK');throw $error;}
+}
+
+// Old rows have no API description. Retire that campaign only, without guessing user status.
+function retireLegacyBaleRetries(SQLite3 $db): void
+{
+    $sql = "WITH old AS (
+        SELECT chat_id,broadcast_id FROM message_queue
+        WHERE sent=0 AND status='pending' AND error_code=404 AND error='retry_pending' AND broadcast_id IS NOT NULL
+    )
+    UPDATE message_queue SET status='failed',error_code=404,error='legacy_404',next_attempt_at=0
+    WHERE sent=0 AND status='pending' AND (chat_id,broadcast_id) IN (SELECT chat_id,broadcast_id FROM old)";
+    if (!$db->exec($sql)) { throw new RuntimeException($db->lastErrorMsg()); }
 }
 
 /** Keep raw admin text and URLs. Limit by UTF-16 units, including emoji. */
@@ -53,9 +65,21 @@ final class BroadcastQueue
         ensureBroadcastQueueSchema($db);
     }
 
-    public function enqueue(string $message,array $recipients,?string $requestKey=null): array
+    public function enqueue(string $message,array $recipients,?string $requestKey=null,?array $media=null): array
     {
-        $parts=broadcastMessageParts($message);$recipients=array_values(array_unique(array_map('strval',$recipients)));
+        $method = 'sendMessage';
+        if ($media !== null) {
+            $method = $media['method'];
+            if (!in_array($method,['forwardMessage','copyMessage'],true) || (int)$media['message_id'] <= 0
+                || !preg_match('/^[1-9][0-9]*$/D',(string)$media['from_chat_id'])) {
+                throw new InvalidArgumentException('Invalid media reference');
+            }
+            $message = json_encode($media,JSON_THROW_ON_ERROR);
+            $parts = [$message];
+        } else {
+            $parts = broadcastMessageParts($message);
+        }
+        $recipients=array_values(array_unique(array_map('strval',$recipients)));
         $hash=hash('sha256',$message);$key=$requestKey===null?null:hash('sha256',$requestKey);
         if(!$this->db->exec('BEGIN IMMEDIATE')){throw new RuntimeException($this->db->lastErrorMsg());}
         try {
@@ -67,9 +91,9 @@ final class BroadcastQueue
             followSql($this->db,'INSERT INTO broadcasts(request_key,message_hash,recipient_count,part_count,created_at)VALUES(:key,:hash,:recipients,:parts,:now)',[
                 ':key'=>$key,':hash'=>$hash,':recipients'=>count($recipients),':parts'=>count($parts),':now'=>(int)($this->clock)()]);
             $id=(int)$this->db->lastInsertRowID();
-            $insert=$this->db->prepare('INSERT INTO message_queue(chat_id,message,broadcast_id,part_index)VALUES(:chat,:message,:broadcast,:part)');
+            $insert=$this->db->prepare('INSERT INTO message_queue(chat_id,message,broadcast_id,part_index,delivery_method)VALUES(:chat,:message,:broadcast,:part,:method)');
             foreach($recipients as $chat){foreach($parts as $index=>$part){
-                $insert->reset();$insert->bindValue(':chat',$chat,SQLITE3_TEXT);$insert->bindValue(':message',$part,SQLITE3_TEXT);
+                $insert->reset();$insert->bindValue(':method',$method,SQLITE3_TEXT);$insert->bindValue(':chat',$chat,SQLITE3_TEXT);$insert->bindValue(':message',$part,SQLITE3_TEXT);
                 $insert->bindValue(':broadcast',$id,SQLITE3_INTEGER);$insert->bindValue(':part',$index,SQLITE3_INTEGER);
                 $result=$insert->execute();if(!$result){throw new RuntimeException($this->db->lastErrorMsg());}$result->finalize();
             }}
@@ -97,20 +121,23 @@ final class BroadcastQueue
     public function complete(array $row,array $outcome): bool
     {
         $now=(int)($this->clock)();$sent=($outcome['sent']??false)===true;$code=(int)($outcome['code']??503);
-        $status=$sent?'sent':(!empty($outcome['skip'])?'skipped':(in_array($code,[400,403],true)?'failed':'pending'));
+        $pause = $outcome['pause'] ?? null;
+        $terminal = in_array($code,[400,403],true) || $pause !== null;
+        $status=$sent?'sent':(!empty($outcome['skip'])?'skipped':($terminal?'failed':'pending'));
+        $error = $pause ?? ($status === 'failed' ? 'telegram_rejected' : ($code === 404 ? 'retry_404' : 'retry_pending'));
         $retry=max((int)($outcome['retry_after']??0),min(3600,5*(2**min(10,(int)$row['attempts']))));
         if(!$this->db->exec('BEGIN IMMEDIATE')){throw new RuntimeException($this->db->lastErrorMsg());}
         try {
             followSql($this->db,'UPDATE message_queue SET status=:status,sent=:sent,sent_at=:success,attempts=attempts+1,last_attempt_at=:now,
                 next_attempt_at=:next,error_code=:code,error=:error,claim_token=NULL,claimed_at=NULL WHERE id=:id AND claim_token=:token',[
                 ':status'=>$status,':sent'=>(int)$sent,':success'=>$sent?$now:null,':now'=>$now,':next'=>$status==='pending'?$now+$retry:0,
-                ':code'=>$sent?0:$code,':error'=>$sent?'':(!empty($outcome['skip'])?'approval_revoked':($status==='failed'?'telegram_rejected':'retry_pending')),
+                ':code'=>$sent?0:$code,':error'=>$sent?'':(!empty($outcome['skip'])?'approval_revoked':$error),
                 ':id'=>(int)$row['id'],':token'=>$row['claim_token']]);
             $changed=$this->db->changes()===1;
             if($changed){
                 if(in_array($status,['failed','skipped'],true)){
-                    followSql($this->db,"UPDATE message_queue SET status=:status,error_code=:code,error=:error WHERE sent=0 AND status='pending' AND chat_id=:chat AND broadcast_id IS :broadcast",[
-                        ':status'=>$status,':code'=>$code,':error'=>$status==='skipped'?'approval_revoked':'recipient_delivery_failed',':chat'=>(string)$row['chat_id'],':broadcast'=>$row['broadcast_id']]);
+                    followSql($this->db,"UPDATE message_queue SET status=:status,error_code=:code,error=:error WHERE sent=0 AND status='pending' AND chat_id=:chat AND (:paused=1 OR broadcast_id IS :broadcast)",[
+                        ':paused'=>(int)($pause !== null), ':status'=>$status,':code'=>$code,':error'=>$status==='skipped'?'approval_revoked':($pause ?? 'recipient_delivery_failed'),':chat'=>(string)$row['chat_id'],':broadcast'=>$row['broadcast_id']]);
                 }else{
                     followSql($this->db,"UPDATE message_queue SET next_attempt_at=MAX(next_attempt_at,:next) WHERE chat_id=:chat AND sent=0 AND status='pending'",[
                         ':next'=>$sent?$now+2:$now+$retry,':chat'=>(string)$row['chat_id']]);
@@ -133,12 +160,12 @@ final class BroadcastQueue
                 break;
             }
             try {
-                $outcome=$approved((string)$row['chat_id'])?$send((string)$row['chat_id'],$row['message']):['sent'=>false,'code'=>0,'skip'=>true];
+                $outcome=$approved((string)$row['chat_id'])?$send((string)$row['chat_id'],$row['message'],$row['delivery_method']):['sent'=>false,'code'=>0,'skip'=>true];
             }catch(Throwable $error){$outcome=['sent'=>false,'code'=>503];}
             $this->complete($row,$outcome);$processed++;
             if(!empty($outcome['sent'])){$count['sent']++;}
             elseif(!empty($outcome['skip'])){$count['skipped']++;}
-            elseif(in_array((int)($outcome['code']??503),[400,403],true)){$count['failed']++;}
+            elseif(isset($outcome['pause']) || in_array((int)($outcome['code']??503),[400,403],true)){$count['failed']++;}
             else{$count['deferred']++;}
             if(in_array((int)($outcome['code']??0),[401,429],true)){break;}
         }
@@ -157,7 +184,10 @@ final class BroadcastQueue
             $state=(int)$row['sent_parts']===(int)$row['total']?'sent':((int)$row['failures']>0?'failed':((int)$row['skipped_parts']>0?'skipped':'pending'));
             $counts[$state]++;
         }
-        $errors=[];$rows=followSql($this->db,'SELECT error_code,COUNT(DISTINCT chat_id)AS recipients FROM message_queue WHERE broadcast_id=:id AND error_code<>0 GROUP BY error_code',[':id'=>(int)$campaign['id']]);
+        $errors=[];$rows=followSql($this->db,"SELECT error_code,
+            CASE WHEN error IN ('blocked','not_found','legacy_404') THEN error ELSE '' END AS reason,
+            COUNT(DISTINCT chat_id) AS recipients FROM message_queue
+            WHERE broadcast_id=:id AND error_code<>0 GROUP BY error_code,reason",[':id'=>(int)$campaign['id']]);
         while($row=$rows->fetchArray(SQLITE3_ASSOC)){$errors[]=$row;}
         return $campaign+$counts+['errors'=>$errors];
     }

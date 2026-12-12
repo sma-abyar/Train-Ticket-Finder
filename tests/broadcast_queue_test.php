@@ -72,3 +72,29 @@ $tests['flood wait and invalid bot credentials pause a batch while preserving al
         $clock->now+=61;$queue->drain(static fn()=>['sent'=>true,'code'=>0],static fn()=>true);expect((int)$queue->latestSummary()['sent'],3);
     }
 };
+
+$tests['Bale legacy 404 retires all parts without losing newer campaigns or unrelated retries']=static function(){
+    [$queue,$db]=broadcastFixture();
+    $queue->enqueue(str_repeat('x',4200),['101']);
+    $queue->enqueue('new',['101','202']);
+    $db->exec("UPDATE message_queue SET error_code=404,error='retry_pending' WHERE id=1");
+    retireLegacyBaleRetries($db);
+    expect((int)$queue->backlogSummary()['failed'],2);
+    $row=$queue->claim();
+    expect($row['message'],'new');
+    $queue->complete($row,['sent'=>false,'code'=>404]);
+    retireLegacyBaleRetries($db);
+    expect((int)$queue->latestSummary()['pending'],2);
+};
+
+$tests['Confirmed Bale delivery pauses close pending campaigns but allow a new campaign after resume']=static function(){
+    [$queue]=broadcastFixture();
+    $queue->enqueue('a',['101']);
+    $queue->enqueue('b',['101']);
+    $result=$queue->drain(static fn()=>['sent'=>false,'code'=>404,'pause'=>'not_found'],static fn()=>true);
+    expect($result['failed'],1);
+    expect($queue->latestSummary()['errors'][0]['reason'],'not_found');
+    expect((int)$queue->backlogSummary()['pending'],0);
+    $queue->enqueue('c',['101']);
+    expect($queue->claim()['message'],'c');
+};

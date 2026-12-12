@@ -1,5 +1,23 @@
 <?php
 
+function baleDeliveryFailure(int $code, string $description): ?string
+{
+    if ($code === 403 && trim($description) === 'Forbidden: bot was blocked by the user') { return 'blocked'; }
+    if ($code === 404 && trim($description) === 'Bad Request: no such group or user') { return 'not_found'; }
+    return null;
+}
+
+function resumeDelivery(SQLite3 $db, string $chat): void
+{
+    followSql($db, 'DELETE FROM delivery_pauses WHERE chat_id=:chat', [':chat'=>$chat]);
+}
+
+function deliveryPause(SQLite3 $db, string $chat): ?string
+{
+    $row = followSql($db, 'SELECT reason FROM delivery_pauses WHERE chat_id=:chat', [':chat'=>$chat])->fetchArray(SQLITE3_ASSOC);
+    return $row['reason'] ?? null;
+}
+
 /** Shared, bounded Telegram delivery. No message text, credentials or buttons in logs. */
 final class TelegramMessageSender
 {
@@ -111,6 +129,16 @@ final class TelegramMessageSender
             $retryAfter=max(1,(int)ceil((float)($limit['next_at']??0)-($this->clock)()));
         }
         $this->lastOutcome=['sent'=>$sent,'code'=>$sent?0:$code,'retry_after'=>$retryAfter];
+        if (function_exists('botIsBale') && botIsBale()) {
+            $reason = baleDeliveryFailure($code, $description);
+            if ($reason !== null) {
+                $this->lastOutcome['pause'] = $reason;
+                followSql($this->db, 'INSERT OR REPLACE INTO delivery_pauses(chat_id,reason) VALUES (:chat,:reason)',
+                    [':chat'=>$chat, ':reason'=>$reason]);
+            } elseif ($sent && deliveryPause($this->db, $chat) !== null) {
+                resumeDelivery($this->db, $chat);
+            }
+        }
         // Store a bounded reason; never curl_error(), request URLs, initData or text.
         $description = substr(preg_replace('~https?://\S+|\b\d{5,}:[A-Za-z0-9_-]+~u', '[redacted]', $description) ?? 'invalid_error', 0, 350);
         $event = ['trip_id'=>(int)($context['trip_id'] ?? 0), 'kind'=>(string)($context['kind'] ?? 'message'),
@@ -131,6 +159,7 @@ final class TelegramMessageSender
 function ensureTelegramDeliveryTables(SQLite3 $db): void
 {
     foreach ([
+        'CREATE TABLE IF NOT EXISTS delivery_pauses (chat_id TEXT PRIMARY KEY, reason TEXT NOT NULL)',
         'CREATE TABLE IF NOT EXISTS telegram_send_limits (bucket TEXT PRIMARY KEY,not_before REAL NOT NULL)',
         'CREATE TABLE IF NOT EXISTS trip_message_formats (chat_id TEXT PRIMARY KEY, confirmed INTEGER NOT NULL DEFAULT 0,
             probe TEXT, probe_message INTEGER, expires_at INTEGER)',

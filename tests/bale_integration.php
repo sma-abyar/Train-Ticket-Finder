@@ -150,5 +150,50 @@ runPhp(array_merge($php,[$temp.'/send_queue.php']),$temp);
 $sent = $baleEvents(array_slice($readRequests(),$before),'sendMessage');
 verify(count($sent)===1 && (string)$sent[0]['payload']['chat_id']==='8102' && $sent[0]['payload']['text']==='Bale worker message',
     'The shared broadcast worker uses Bale eligibility and skips banned recipients');
+foreach ([403=>['Forbidden: bot was blocked by the user','blocked'],404=>['Bad Request: no such group or user','not_found']] as $code=>[$description,$reason]) {
+    file_put_contents($temp.'/telegram-error.json',json_encode(['chat_id'=>8102,'error_code'=>$code,'description'=>$description]));
+    $webhook($privateMessage(8102,['text'=>'/start']));
+    unlink($temp.'/telegram-error.json');
+    $pause = static fn()=>$baleDb->querySingle("SELECT reason FROM delivery_pauses WHERE chat_id='8102'");
+    verify($pause()===$reason,'Bale pauses only on recognized recipient errors');
+    $webhook($privateMessage(8103,['text'=>'/resume_delivery 8102']));
+    verify($pause()===$reason,'A non-admin cannot restore another recipient');
+    $webhook($code===403 ? $privateMessage(999,['text'=>'/resume_delivery 8102']) : $privateMessage(8102,['text'=>'/start']));
+    verify($pause()===null,'Admin reset or private contact restores delivery');
+}
+verify((int)$baleDb->querySingle("SELECT COUNT(*) FROM user_trips WHERE chat_id='8102'")>0,'Delivery pauses preserve trips');
+$videoQueue = new SQLite3($temp.'/queue.db');
+$campaignCount = static fn()=>(int)$videoQueue->querySingle('SELECT COUNT(*) FROM broadcasts');
+foreach (['cancel','copy','forward'] as $index=>$choice) {
+    $count = $campaignCount();
+    $webhook($privateMessage(999,['text'=>'ارسال پیام همگانی']));
+    $source = 500 + $index;
+    $requests = $webhook($privateMessage(999,['message_id'=>$source,'video'=>['file_id'=>'mock-video'],'caption'=>'اولین ویدئو ۱۲۳']));
+    $preview = $baleEvents($requests,'forwardMessage');
+    verify(count($preview)===1 && (int)$preview[0]['payload']['chat_id']===999
+        && (int)$preview[0]['payload']['message_id']===$source && $campaignCount()===$count,'Preview goes only to admin');
+    $options = $keyboard($baleEvents($requests,'sendMessage')[0]);
+    $button = $options[['forward'=>0,'copy'=>1,'cancel'=>2][$choice]][0]['callback_data'];
+    $click = ['callback_query'=>['id'=>'mock','from'=>['id'=>999],'message'=>['chat'=>['id'=>999],'message_id'=>800],'data'=>$button]];
+    $foreign=$click;
+    $foreign['callback_query']['from']['id']=8101;
+    $webhook($foreign);
+    verify($campaignCount()===$count,'Foreign callback has no effect');
+    $webhook($click);
+    $webhook($click);
+    verify($campaignCount()===$count+($choice==='cancel'?0:1),'A draft can only be confirmed once');
+    if ($choice==='cancel') { continue; }
+    $before = count($readRequests());
+    runPhp(array_merge($php,[$temp.'/send_queue.php']),$temp);
+    $sent = $baleEvents(array_slice($readRequests(),$before),$choice.'Message');
+    verify(count($sent)>0 && count($sent)===(int)$videoQueue->querySingle('SELECT recipient_count FROM broadcasts ORDER BY id DESC LIMIT 1'),'Every eligible recipient gets one video');
+    foreach ($sent as $entry) {
+        $payload=$entry['payload'];
+        verify((int)$payload['from_chat_id']===999 && (int)$payload['message_id']===$source
+            && count($payload)===3,'Preserve original message and caption via reference');
+    }
+}
+$videoQueue->close();
+echo "PASS Bale video preview, cancellation, authorization, duplicate taps and both modes\n";
 $baleDb->close();
 echo "PASS Shared Telegram and Bale Mini App, signed admission, alerts, passengers, booking, webhooks and workers\n";

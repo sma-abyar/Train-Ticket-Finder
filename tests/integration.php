@@ -86,7 +86,7 @@ if ($path === '/search') {
         'wagon_name' => 'قطار', 'jdate_fa' => '1405-08-20', 'time' => '۱۲:۰۰', 'cost_title' => '10000000',
         'cost'=>1000000, 'owner_name'=>'فدک', 'iscompartment'=>1, 'compartment_capacity'=>4,
     ]]]]]);
-} elseif (in_array($path, ['/botTEST/sendMessage','/botTEST/sendRichMessage','/botTEST/editMessageText','/botTEST/answerCallbackQuery'], true)) {
+} elseif (in_array($path, ['/botTEST/sendMessage','/botTEST/forwardMessage','/botTEST/copyMessage','/botTEST/sendRichMessage','/botTEST/editMessageText','/botTEST/answerCallbackQuery'], true)) {
     if (isset($payload['rich_message'])) {
         $rich = json_decode($payload['rich_message'],true);
         if (!str_starts_with($rich['html'] ?? '', '<h3>') || isset($payload['text']) || isset($payload['parse_mode'])) {

@@ -165,6 +165,7 @@ function initQueueDatabase()
     $db->exec('PRAGMA journal_mode = WAL;');
 
     ensureBroadcastQueueSchema($db);
+    if (botIsBale()) { retireLegacyBaleRetries($db); }
 
     return $db;
 }
@@ -315,7 +316,7 @@ function approveUser($chat_id)
 function getApprovedUsers(?SQLite3 $db = null): array
 {
     $db ??= initDatabase();
-    $result = followSql($db,'SELECT chat_id FROM users WHERE approved=1 OR :bale=1',[':bale'=>(int)botIsBale()]);
+    $result = followSql($db,'SELECT chat_id FROM users WHERE (approved=1 OR :bale=1) AND chat_id NOT IN (SELECT chat_id FROM delivery_pauses)',[':bale'=>(int)botIsBale()]);
     $users = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
         if (!isBaleUserBanned((string)$row['chat_id'])) { $users[] = $row['chat_id']; }
@@ -329,7 +330,7 @@ function fetchTicketsForAllUsers()
     cleanupExpiredTrips();
     $db = initDatabase();
     $result = followSql($db,"SELECT t.* FROM user_trips t LEFT JOIN ticket_trip_runs r ON r.trip_id=t.id
-        WHERE t.follow_mode != 'none' AND t.chat_id IN (SELECT chat_id FROM users WHERE approved=1 OR :bale=1)
+        WHERE t.follow_mode != 'none' AND t.chat_id IN (SELECT chat_id FROM users WHERE (approved=1 OR :bale=1) AND chat_id NOT IN (SELECT chat_id FROM delivery_pauses))
         ORDER BY COALESCE(r.started_at,0),t.id",[':bale'=>(int)botIsBale()]);
     $trips = [];
     while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
@@ -374,7 +375,7 @@ function ticketTripSendAllowed(SQLite3 $db,array $trip): bool
     if(isTripExpired($trip['date']) || isBaleUserBanned((string)$trip['chat_id'])){return false;}
     return (bool)followSql($db,"SELECT 1 FROM user_trips t JOIN users u ON u.chat_id=t.chat_id
         WHERE t.id=:id AND t.chat_id=:chat AND t.follow_revision=:revision AND t.follow_mode!='none'
-            AND (u.approved=1 OR :bale=1)",[
+            AND (u.approved=1 OR :bale=1) AND u.chat_id NOT IN (SELECT chat_id FROM delivery_pauses)",[
         ':id'=>(int)$trip['id'],':chat'=>(string)$trip['chat_id'],':revision'=>(int)($trip['follow_revision']??0),
         ':bale'=>(int)botIsBale()])->fetchArray(SQLITE3_NUM);
 }
@@ -397,8 +398,8 @@ function cleanupExpiredTrips(?string $chat_id = null): void
 {
     $db = initDatabase();
     try {
-        $cleanup = new ExpiredTripCleanup($db, static function ($chatId, $message) {
-            return isBaleUserBanned((string)$chatId) || sendMessage($chatId, $message);
+        $cleanup = new ExpiredTripCleanup($db, static function ($chatId, $message) use ($db) {
+            return isBaleUserBanned((string)$chatId) || deliveryPause($db,(string)$chatId) !== null || sendMessage($chatId, $message);
         });
         $cleanup->run($chat_id);
     } finally {
@@ -656,8 +657,6 @@ function toEnglishNumbers($string)
 
 function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $parseMode = 'Markdown', array $context = [], ?array &$outcome = null, ?int $editId = null, ?string $richHtml = null)
 {
-    $url = botApiUrl();
-
     if ($isPersian) {
         $text = toPersianNumbers($text);
     }
@@ -679,11 +678,32 @@ function sendMessage($chat_id, $text, $replyMarkup = null, $isPersian = true, $p
         $postData['rich_message'] = json_encode(['html'=>$richHtml], JSON_THROW_ON_ERROR);
     }
 
+    return deliverBotPayload($postData,$context,$outcome);
+}
+
+function deliverBaleVideo(string $chat,string $method,int $messageId): array
+{
+    if (!botIsBale() || !in_array($method,['forwardMessage','copyMessage'],true) || $messageId <= 0) {
+        return ['sent'=>false,'code'=>400];
+    }
+    $payload = ['chat_id'=>$chat,'from_chat_id'=>(string)$GLOBALS['adminChatId'],'message_id'=>$messageId,'_method'=>$method];
+    $outcome = null;
+    deliverBotPayload($payload,['kind'=>'broadcast_video'],$outcome);
+    return $outcome;
+}
+
+function deliverBotPayload(array $postData,array $context,?array &$outcome): bool
+{
+    $url = botApiUrl();
     static $sender = null;
     if ($sender === null) {
         $sender = new TelegramMessageSender(initDatabase(), static function (array $payload) use ($url): array {
             $method = isset($payload['message_id']) ? 'editMessageText'
                 : (isset($payload['rich_message']) ? 'sendRichMessage' : 'sendMessage');
+            if (isset($payload['_method'])) {
+                $method = $payload['_method'];
+                unset($payload['_method']);
+            }
             $ch = curl_init($url . $method);
             curl_setopt_array($ch, [CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_CONNECTTIMEOUT=>10,CURLOPT_TIMEOUT=>30,CURLOPT_POSTFIELDS=>$payload]);
             $response = curl_exec($ch);
@@ -726,8 +746,11 @@ if (botIsBale()) {
         ?? $update['inline_query']['from']['id'] ?? $update['message']['chat']['id'] ?? '');
     $chat = (string)($update['callback_query']['message']['chat']['id'] ?? $update['message']['chat']['id'] ?? '');
     if (isBaleUserBanned($actor) || isBaleUserBanned($chat)) { return; }
-    if ($actor === $chat && preg_match('/^[1-9][0-9]*$/D',$chat) && !isUserApproved($chat)) {
-        registerUser($chat,'');
+    if ($actor === $chat && preg_match('/^[1-9][0-9]*$/D',$chat)) {
+        $accountDb = initDatabase();
+        if (!isUserApproved($chat,$accountDb)) { registerUser($chat,'',$accountDb); }
+        resumeDelivery($accountDb,$chat);
+        $accountDb->close();
     }
 }
 if (isset($update['message']['web_app_data'])) {
@@ -768,6 +791,14 @@ if (isset($update['message']['web_app_data'])) {
 } elseif (isset($update['message'])) {
     $chat_id = $update['message']['chat']['id'];
     $text = toEnglishNumbers($update['message']['text'] ?? '');
+    if (botIsBale() && (string)$chat_id === (string)$adminChatId
+        && (string)($update['message']['from']['id'] ?? '') === (string)$adminChatId
+        && preg_match('~^/resume_delivery\s+([1-9][0-9]*)$~D',trim($text),$match)) {
+        $db = initDatabase();
+        resumeDelivery($db,$match[1]);
+        sendMessage($chat_id,$db->changes() ? 'توقف ارسال برداشته شد. پیام‌های قبلی دوباره ارسال نمی‌شوند.' : 'ارسال برای این شناسه در حالت توقف نبود.',null,true,null);
+        return;
+    }
     if ($text === '/plain') {
         usePlainTripMessages($chat_id);
         return;
@@ -977,7 +1008,18 @@ if (isset($update['message']['web_app_data'])) {
                 showPrivateInfo($chat_id);
                 // handleSetPrivateInfo($chat_id, $text);
                 break;
+            case 'CONFIRM_BALE_VIDEO':
+                sendMessage($chat_id,'برای ارسال ویدئو یکی از دکمه‌های زیر پیش‌نمایش را بزنید یا «لغو» را بفرستید.');
+                break;
             case 'SEND_BROADCAST_MESSAGE':
+                if (botIsBale() && isset($update['message']['video'])) {
+                    previewBaleBroadcastVideo($update['message']);
+                    break;
+                }
+                if (!isset($update['message']['text'])) {
+                    sendMessage($chat_id,'این نوع پیام پشتیبانی نمی‌شود. لطفاً دوباره تلاش کنید.');
+                    break;
+                }
                 broadcastMessage($update['message']['text'], $chat_id,
                     isset($update['update_id'])?'update:'.$update['update_id']:(isset($update['message']['message_id'])?'message:'.$chat_id.':'.$update['message']['message_id']:null));
                 clearUserState($chat_id);
@@ -986,7 +1028,9 @@ if (isset($update['message']['web_app_data'])) {
                 showBroadcastStatus($chat_id);clearUserState($chat_id);break;
             case 'GET_BROADCASTMESSAGE':
                 if ($chat_id == $adminChatId) {
-                    sendMessage($adminChatId, "لطفاً پیام مورد نظر برای ارسال همگانی را وارد کنید:");
+                    sendMessage($adminChatId, botIsBale()
+                        ? 'متن برای ارسال مستقیم یا یک ویدئوی کانال با کپشن برای پیش‌نمایش بفرستید.'
+                        : 'لطفاً پیام مورد نظر برای ارسال همگانی را وارد کنید:');
                     setUserState($chat_id, 'SEND_BROADCAST_MESSAGE');
                 }
                 break;
@@ -1109,6 +1153,10 @@ function handleCallbackQuery($callback_query)
     $chat_id = $callback_query['message']['chat']['id'];
     $data = $callback_query['data'];
     $message_id = $callback_query['message']['message_id'];
+    if (str_starts_with($data,'bv:')) {
+        handleBaleVideoChoice($callback_query);
+        return;
+    }
     if (str_starts_with($data, 'trich:')) {
         handleTripFormatCallback($callback_query);
         return;
@@ -3009,12 +3057,64 @@ function getAvailableRoutesFromJson($jsonPath)
 }
 
 // تابع ارسال پیام به همه کاربرهای تأیید شده
-function broadcastMessage($message, $chat_id, ?string $requestKey=null)
+function previewBaleBroadcastVideo(array $message): void
+{
+    $admin = (string)$GLOBALS['adminChatId'];
+    if ((string)$message['chat']['id'] !== $admin || (string)($message['from']['id'] ?? '') !== $admin) { return; }
+    $source = (int)($message['message_id'] ?? 0);
+    if (isset($message['media_group_id']) || $source <= 0) {
+        sendMessage($admin,'فقط یک ویدئو با کپشن در یک پیام بفرستید.');
+        return;
+    }
+    $preview = deliverBaleVideo($admin,'forwardMessage',$source);
+    if (!$preview['sent']) {
+        sendMessage($admin,'پیش‌نمایش ویدئو ناموفق بود. چیزی در صف قرار نگرفت. ویدئو را دوباره بفرستید.');
+        return;
+    }
+    $token = bin2hex(random_bytes(12));
+    setUserState($admin,'CONFIRM_BALE_VIDEO',['token'=>$token,'source'=>$source]);
+    $keyboard = ['inline_keyboard'=>[
+        [['text'=>'ارسال با نام کانال','callback_data'=>'bv:forward:'.$token]],
+        [['text'=>'ارسال بدون نام کانال','callback_data'=>'bv:copy:'.$token]],
+        [['text'=>'انصراف','callback_data'=>'bv:cancel:'.$token]],
+    ]];
+    if (!sendMessage($admin,'این پیش‌نمایش فقط برای شماست. با انتخاب روش، ارسال همگانی شروع می‌شود. تا پایان ارسال، ویدئو را از این گفت‌وگو حذف نکنید.',$keyboard,true,null)) {
+        clearUserState($admin);
+    }
+}
+
+function handleBaleVideoChoice(array $query): void
+{
+    $admin = (string)$GLOBALS['adminChatId'];
+    if (!botIsBale() || (string)($query['from']['id'] ?? '') !== $admin
+        || (string)$query['message']['chat']['id'] !== $admin
+        || !preg_match('/^bv:(forward|copy|cancel):([0-9a-f]{24})$/D',$query['data'],$match)) { return; }
+    $state = getUserState($admin);
+    $draft = $state['temp_data'] ?? [];
+    if (($state['current_state'] ?? '') !== 'CONFIRM_BALE_VIDEO' || ($draft['token'] ?? '') !== $match[2]) {
+        answerCallbackQuery($query['id'],'این پیش‌نمایش دیگر فعال نیست.');
+        return;
+    }
+    // Only one tap can consume this draft, even when cancel and send race.
+    $db = initDatabase();
+    followSql($db,"DELETE FROM user_states WHERE chat_id=:chat AND current_state='CONFIRM_BALE_VIDEO' AND temp_data=:draft",
+        [':chat'=>$admin,':draft'=>json_encode($draft)]);
+    if (!$db->changes()) { answerCallbackQuery($query['id'],'قبلاً بررسی شد.'); return; }
+    answerCallbackQuery($query['id'],'');
+    if ($match[1] === 'cancel') {
+        sendMessage($admin,'ارسال ویدئو لغو شد.');
+        return;
+    }
+    $media = ['method'=>$match[1].'Message','from_chat_id'=>$admin,'message_id'=>$draft['source']];
+    broadcastMessage('',$admin,'bale-video:'.$match[2],$media);
+}
+
+function broadcastMessage($message, $chat_id, ?string $requestKey=null, ?array $media=null)
 {
     if ($chat_id != $GLOBALS['adminChatId']) { return null; }
     try {
         $queue=new BroadcastQueue(initQueueDatabase());
-        $result=$queue->enqueue((string)$message,getApprovedUsers(),$requestKey);
+        $result=$queue->enqueue((string)$message,getApprovedUsers(),$requestKey,$media);
         sendMessage($chat_id,'ارسال همگانی شمارهٔ '.$result['id'].' برای '.$result['recipients'].' کاربر در صف ثبت شد. نتیجه را از «وضعیت ارسال همگانی» ببین.',null,true,null);
         return $result;
     }catch(Throwable $error){
@@ -3029,8 +3129,16 @@ function showBroadcastStatus($chatId): void
     if($chatId!=$GLOBALS['adminChatId']){return;}
     $queue=new BroadcastQueue(initQueueDatabase());$summary=$queue->latestSummary();
     $backlog=$queue->backlogSummary();
-    $message=$summary?'ارسال همگانی شمارهٔ '.$summary['id']."\nگیرنده‌ها: ".$summary['recipient_count']."\nتحویل به تلگرام: ".$summary['sent']."\nدر انتظار یا تلاش مجدد: ".$summary['pending']."\nارسال ناممکن: ".$summary['failed']."\nتوقف به دلیل لغو تأیید کاربر: ".$summary['skipped']:'هنوز ارسال همگانی جدیدی ثبت نشده است.';
-    foreach($summary['errors']??[]as$error){$message.="\nخطای ".$error['error_code'].': '.$error['recipients'].' گیرنده';}
+    $platform = botIsBale() ? 'بله' : 'تلگرام';
+    $message=$summary?'ارسال همگانی شمارهٔ '.$summary['id']."\nگیرنده‌ها: ".$summary['recipient_count']."\nتحویل به {$platform}: ".$summary['sent']."\nدر انتظار یا تلاش مجدد: ".$summary['pending']."\nارسال ناممکن: ".$summary['failed']."\nتوقف به دلیل لغو تأیید کاربر: ".$summary['skipped']:'هنوز ارسال همگانی جدیدی ثبت نشده است.';
+    foreach ($summary['errors'] ?? [] as $error) {
+        $label = ['blocked'=>'مسدود توسط کاربر', 'not_found'=>'کاربر یا گروه یافت نشد',
+            'legacy_404'=>'توقف تلاش مجدد قدیمی'][$error['reason']] ?? '';
+        $message .= "\nخطای ".$error['error_code'].($label ? " ($label)" : '').': '.$error['recipients'].' گیرنده';
+    }
+    if ($summary && $summary['recipient_count']) {
+        $message .= "\nنرخ تحویل: ".number_format(100*$summary['sent']/$summary['recipient_count'],2).'٪';
+    }
     $message.="\nکل صف، شامل پیام‌های قدیمی: ".$backlog['pending'].' پیام در انتظار و '.$backlog['failed'].' پیام ناموفق';
     sendMessage($chatId,$message,null,true,null);
 }

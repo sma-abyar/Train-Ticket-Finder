@@ -9,7 +9,20 @@ try {
     require __DIR__.'/bot.php';
     $queue=new BroadcastQueue(initQueueDatabase());
     $usersDb=initDatabase();
-    $queue->drain(static function(string $chat,string $text): array {
+    $queue->drain(static function(string $chat,string $text,string $method) use ($usersDb): array {
+        $pause = deliveryPause($usersDb,$chat);
+        if ($pause !== null) {
+            return ['sent'=>false,'code'=>$pause === 'blocked' ? 403 : 404,'pause'=>$pause];
+        }
+        if ($method !== 'sendMessage') {
+            $media = json_decode($text,true);
+            if (!botIsBale() || !in_array($method,['forwardMessage','copyMessage'],true)
+                || ($media['method'] ?? '') !== $method || ($media['from_chat_id'] ?? '') !== (string)$GLOBALS['adminChatId']
+                || (int)($media['message_id'] ?? 0) <= 0) {
+                return ['sent'=>false,'code'=>400];
+            }
+            return deliverBaleVideo($chat,$method,(int)$media['message_id']);
+        }
         $outcome=null;
         sendMessage($chat,$text,null,false,null,[],$outcome);
         return $outcome;
